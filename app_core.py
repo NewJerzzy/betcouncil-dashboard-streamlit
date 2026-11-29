@@ -12329,6 +12329,16 @@ def apply_dk_salary_signal(prop, dk_salaries):
 PINNACLE_PROP_CACHE = {}  # in-memory: {(player_norm, stat, line): {"over_prob": x, "under_prob": x}}
 PINNACLE_GAME_CACHE = {}  # in-memory: {(home, away, market): {"prob": x, "line": x}}
 
+def _pinnacle_exact_line(player, stat, line, sport):
+    """True only if Pinnacle posts this player/stat at EXACTLY this line (no fuzzy +-0.5 match)."""
+    try:
+        pd = st.session_state.get(f"pinnacle_{sport}", {})
+        props = pd.get("props", {}) if isinstance(pd, dict) else {}
+        return (normalize_name(player), str(stat).lower(), float(line)) in props
+    except Exception:
+        return False
+
+
 def pinnacle_fair_value(player, stat, line, side="OVER", sport="NBA"):
     """
     Get Pinnacle no-vig true probability for a prop.
@@ -17287,6 +17297,26 @@ def load_sport_data(sport):
         prop["PinnacleEdge"] = get_pinnacle_edge(prop.get("Prob",0.5), pinn_prob, prop.get("Side","OVER"))
         if pinn_note:
             prop["PinnacleNote"] = pinn_note
+        # ── Pinnacle blend (exact same line only) ──
+        # Model probabilities on props run overconfident; Pinnacle's no-vig price on the SAME line is the
+        # sharpest available reference. Blend 50/50 (RawProbPreBlend keeps the original). Fuzzy +-0.5 line
+        # matches are NOT blended -- a different line is a different bet. Edge moves by the same delta;
+        # a bet tier whose blended probability falls under the -110 breakeven is shown as LEAN.
+        try:
+            if pinn_prob and _pinnacle_exact_line(prop.get("Player", ""), prop.get("Prop", ""), prop.get("Line", 0), sport):
+                _pre = float(prop.get("Prob", 0.5) or 0.5)
+                _blend = round(0.5 * float(pinn_prob) + 0.5 * _pre, 4)
+                prop["RawProbPreBlend"] = round(_pre, 4)
+                prop["Prob"] = _blend
+                prop["PinnacleBlended"] = True
+                prop["Edge"] = round(float(prop.get("Edge", 0) or 0) + (_blend - _pre), 4)
+                prop["EdgePct"] = f"{prop['Edge']:.1%}"
+                if prop.get("Tier") in ("SOVEREIGN", "ELITE", "APPROVED") and _blend < 0.5238:
+                    prop["OriginalTier"] = prop.get("OriginalTier") or prop.get("Tier")
+                    prop["Tier"] = "LEAN"
+                    prop["TierNote"] = prop.get("TierNote", "") + f" | ⬇️ Pinnacle-blended probability {_blend:.1%} is below breakeven"
+        except Exception:
+            pass
         # Boost tier if Pinnacle confirms AND our model says edge
         if pinn_confirms and prop.get("Tier") == "APPROVED":
             prop["Tier"] = "ELITE"
