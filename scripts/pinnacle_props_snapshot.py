@@ -50,6 +50,8 @@ def collect(sport, lid):
             rel.extend(r)
     print(f"  {sport}: {len(games)} games, {len(rel)} related matchups; sample special: "
           f"{next((x.get('special') for x in rel if x.get('special')), None)}", flush=True)
+    _pp = sorted({x["special"]["description"] for x in rel if (x.get("special") or {}).get("category") == "Player Props"})
+    print(f"  {sport}: {len(_pp)} distinct player-prop descriptions: {_pp[:14]}", flush=True)
     for m in mu + rel:
         sp = m.get("special")
         if not sp:
@@ -64,6 +66,7 @@ def collect(sport, lid):
         r = get(f"/matchups/{g['id']}/markets/related/straight")
         if isinstance(r, list):
             mk = list(mk) + r
+    print(f"  {sport}: {len(mk)} markets; sample: {json.dumps(next((x for x in mk if x.get('matchupId') in {m['id'] for m in rel if (m.get('special') or {}).get('category') == 'Player Props'}), None))[:500]}", flush=True)
     out, seen = [], set()
     for market in mk:
         sp = specials.get(market.get("matchupId"))
