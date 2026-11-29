@@ -19378,6 +19378,22 @@ def fetch_pinnacle_lines(sport):
     if st.session_state.get(cache_key):
         return st.session_state[cache_key]
 
+    # Preferred source: Pinnacle player props pulled by the pinnacle_props GitHub workflow (public guest
+    # API, no OddsPapi key/budget needed). Ignored when older than 3h.
+    try:
+        _g = _read_gist_file("betcouncil_pinnacle_props.json", cache_minutes=10) or {}
+        _age_h = (datetime.now(timezone.utc) - datetime.fromisoformat(str(_g.get("captured_at")))).total_seconds() / 3600
+        _rows = (_g.get("sports") or {}).get(sport) or []
+        if _rows and _age_h <= 3:
+            _pd = {"props": {}, "games": {}}
+            for _r in _rows:
+                _k = (normalize_name(_r["player"]), str(_r["stat"]).lower(), float(_r["line"]))
+                _pd["props"][_k] = _r
+            st.session_state[cache_key] = _pd
+            return _pd
+    except Exception:
+        pass
+
     # Check disk cache first — 60 min TTL for Pinnacle lines
     cache_path = os.path.join(CACHE_DIR, f"pinnacle_lines_{sport}.pkl")
     if os.path.exists(cache_path):

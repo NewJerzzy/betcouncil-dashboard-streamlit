@@ -12329,14 +12329,25 @@ def apply_dk_salary_signal(prop, dk_salaries):
 PINNACLE_PROP_CACHE = {}  # in-memory: {(player_norm, stat, line): {"over_prob": x, "under_prob": x}}
 PINNACLE_GAME_CACHE = {}  # in-memory: {(home, away, market): {"prob": x, "line": x}}
 
-def _pinnacle_exact_line(player, stat, line, sport):
-    """True only if Pinnacle posts this player/stat at EXACTLY this line (no fuzzy +-0.5 match)."""
+def _pin_canon(stat):
+    t = re.sub(r"[^a-z0-9+]", "", str(stat).lower())
+    return {"rushyards": "rushingyards", "recyards": "receivingyards", "passyards": "passingyards",
+            "3pointersmade": "3pointersmade", "threes": "3pointersmade", "3pm": "3pointersmade", "3pt": "3pointersmade"}.get(t, t)
+
+
+def _pinnacle_exact_prob(player, stat, line, side, sport):
+    """No-vig Pinnacle probability for `side` ONLY if Pinnacle posts this player/stat at EXACTLY this line
+    (no fuzzy +-0.5 matching). Returns None otherwise."""
     try:
         pd = st.session_state.get(f"pinnacle_{sport}", {})
         props = pd.get("props", {}) if isinstance(pd, dict) else {}
-        return (normalize_name(player), str(stat).lower(), float(line)) in props
+        np_, cs, ln = normalize_name(player), _pin_canon(stat), float(line)
+        for k, v in props.items():
+            if k[0] == np_ and abs(k[2] - ln) < 1e-9 and _pin_canon(k[1]) == cs:
+                return v.get("over_prob") if str(side).upper() == "OVER" else v.get("under_prob")
     except Exception:
-        return False
+        pass
+    return None
 
 
 def pinnacle_fair_value(player, stat, line, side="OVER", sport="NBA"):
@@ -17303,9 +17314,11 @@ def load_sport_data(sport):
         # matches are NOT blended -- a different line is a different bet. Edge moves by the same delta;
         # a bet tier whose blended probability falls under the -110 breakeven is shown as LEAN.
         try:
-            if pinn_prob and _pinnacle_exact_line(prop.get("Player", ""), prop.get("Prop", ""), prop.get("Line", 0), sport):
+            _pin_exact = _pinnacle_exact_prob(prop.get("Player", ""), prop.get("Prop", ""), prop.get("Line", 0),
+                                              prop.get("Side", "OVER"), sport)
+            if _pin_exact:
                 _pre = float(prop.get("Prob", 0.5) or 0.5)
-                _blend = round(0.5 * float(pinn_prob) + 0.5 * _pre, 4)
+                _blend = round(0.5 * float(_pin_exact) + 0.5 * _pre, 4)
                 prop["RawProbPreBlend"] = round(_pre, 4)
                 prop["Prob"] = _blend
                 prop["PinnacleBlended"] = True
