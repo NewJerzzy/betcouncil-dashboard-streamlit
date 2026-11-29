@@ -955,7 +955,7 @@ with tabs[1]:
             for _qi, _qp in enumerate(_top_plays):
                 _qe = _qp.get("Edge",0)
                 _qc = "#22c55e" if _qp.get("Tier")=="SOVEREIGN" else "#378add"
-                _qpin = "📌 " if _qp.get("PinnacleConfirms") else ""
+                _qpin = ("📌 " if _qp.get("PinnacleConfirms") else "") + ("⚖️ " if _qp.get("PinnacleBlended") else "")
                 # Build inline Why drivers
                 _q_drivers, _q_risks = generate_why_drivers(_qp)
                 _q_why = ""
@@ -9229,7 +9229,7 @@ with tabs[8]:
                     st.markdown("#### 🔒 On Today's Board")
                     for bp in board_props:
                         tier_color = TIER_COLORS.get(bp.get("Tier",""), "#7a8a9a")
-                        _pin_span = ('<span style="color:#22c55e;margin-left:12px">📌 Pinnacle confirms</span>' if bp.get("PinnacleConfirms") else "")
+                        _pin_span = ('<span style="color:#22c55e;margin-left:12px">📌 Pinnacle confirms</span>' if bp.get("PinnacleConfirms") else "") + ('<span style="color:#a878ff;margin-left:12px" title="Probability blended 50/50 with Pinnacle no-vig on the same line">⚖️ Pinnacle-blended</span>' if bp.get("PinnacleBlended") else "")
                         st.markdown(
                             f'<div style="background:var(--bc-bg-card);border:1px solid var(--bc-border);border-left:4px solid {tier_color};'
                             f'border-radius:8px;padding:10px 14px;margin:4px 0;">'
