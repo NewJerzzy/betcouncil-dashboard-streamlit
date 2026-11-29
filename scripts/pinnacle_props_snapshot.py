@@ -14,10 +14,9 @@ HEAD = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537
         "X-API-Key": "CmX2KcMrXuFmNg6YFbmTxE0y9CIrOi0R"}
 # Pinnacle stat label (lowercase, inside the parentheses) -> BetCouncil stat label. Unlisted labels are dropped.
 STAT = {"points": "Points", "rebounds": "Rebounds", "assists": "Assists", "steals": "Steals", "blocks": "Blocks",
-        "3 point fg": "3-Pointers Made", "3-point field goals": "3-Pointers Made", "3 pointers made": "3-Pointers Made",
-        "receiving yards": "Receiving Yards", "rushing yards": "Rushing Yards", "passing yards": "Passing Yards",
-        "receptions": "Receptions", "shots on goal": "Shots on Goal", "goals": "Goals", "saves": "Saves",
-        "pts+rebs+asts": "Pts+Reb+Ast", "pts+rebs": "Pts+Reb", "pts+asts": "Pts+Ast", "rebs+asts": "Reb+Ast"}
+        "threes made": "3-Pointers Made", "receiving yards": "Receiving Yards", "rushing yards": "Rushing Yards",
+        "passing yards": "Passing Yards", "receptions": "Receptions", "shots on goal": "Shots on Goal",
+        "goals": "Goals", "saves": "Saves"}   # combos / unlisted stats are dropped on purpose
 
 
 def get(path):
@@ -52,16 +51,18 @@ def collect(sport, lid):
           f"{next((x.get('special') for x in rel if x.get('special')), None)}", flush=True)
     _pp = sorted({x["special"]["description"] for x in rel if (x.get("special") or {}).get("category") == "Player Props"})
     print(f"  {sport}: {len(_pp)} distinct player-prop descriptions: {_pp[:14]}", flush=True)
+    parts = {}
     for m in mu + rel:
         sp = m.get("special")
-        if not sp:
+        if not sp or str(sp.get("category", "")) != "Player Props":
             continue
-        mm = re.match(r"^(.*?)\s*\(([^)]+)\)\s*$", str(sp.get("description") or ""))
+        mm = re.match(r"^(.*?)\s+Total\s+(.+?)\s*$", str(sp.get("description") or ""))
         if not mm:
             continue
         stat = STAT.get(mm.group(2).strip().lower())
-        if stat and str(sp.get("category", "")).lower().startswith("player"):
+        if stat:
             specials[m["id"]] = (mm.group(1).strip(), stat)
+            parts[m["id"]] = {p.get("id"): str(p.get("name", "")).lower() for p in m.get("participants", [])}
     for g in games[:40]:
         r = get(f"/matchups/{g['id']}/markets/related/straight")
         if isinstance(r, list):
@@ -70,9 +71,10 @@ def collect(sport, lid):
     out, seen = [], set()
     for market in mk:
         sp = specials.get(market.get("matchupId"))
-        if not sp or market.get("status", "open") != "open" or market.get("isAlternate"):
+        if not sp or market.get("status", "open") != "open" or market.get("isAlternate") or market.get("period", 0) != 0:
             continue
-        pr = {str(p.get("designation", "")).lower(): p for p in market.get("prices", [])}
+        names = parts.get(market.get("matchupId"), {})
+        pr = {names.get(p.get("participantId"), ""): p for p in market.get("prices", [])}
         o, u = pr.get("over"), pr.get("under")
         if not (o and u and o.get("price") is not None and u.get("price") is not None and o.get("points") is not None):
             continue
