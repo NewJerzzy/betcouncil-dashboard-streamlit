@@ -40,7 +40,17 @@ def collect(sport, lid):
     mu = get(f"/leagues/{lid}/matchups") or []
     mk = get(f"/leagues/{lid}/markets/straight") or []
     specials = {}
-    for m in mu:
+    # Player props are separate "special" matchups attached to each game: /matchups/{gameId}/related
+    games = [m for m in mu if not m.get("parentId") and not m.get("special") and m.get("type") == "matchup"
+             and (m.get("participants") or [{}])[0].get("alignment") in ("home", "away")]
+    rel = []
+    for g in games[:40]:
+        r = get(f"/matchups/{g['id']}/related")
+        if isinstance(r, list):
+            rel.extend(r)
+    print(f"  {sport}: {len(games)} games, {len(rel)} related matchups; sample special: "
+          f"{next((x.get('special') for x in rel if x.get('special')), None)}", flush=True)
+    for m in mu + rel:
         sp = m.get("special")
         if not sp:
             continue
@@ -50,6 +60,10 @@ def collect(sport, lid):
         stat = STAT.get(mm.group(2).strip().lower())
         if stat and str(sp.get("category", "")).lower().startswith("player"):
             specials[m["id"]] = (mm.group(1).strip(), stat)
+    for g in games[:40]:
+        r = get(f"/matchups/{g['id']}/markets/related/straight")
+        if isinstance(r, list):
+            mk = list(mk) + r
     out, seen = [], set()
     for market in mk:
         sp = specials.get(market.get("matchupId"))
