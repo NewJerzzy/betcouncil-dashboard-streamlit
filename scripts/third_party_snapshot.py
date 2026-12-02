@@ -561,7 +561,7 @@ def snapshot_vsin_experts(today: str) -> list:
     return records
 
 
-def snapshot_covers_experts(today: str) -> list:
+def snapshot_covers_experts(today: str):
     """Covers' named human analysts (free expert picks) from their public game pages. Ported from the Research
     Lab's editorialCoversExperts.ts: an expert card counts only if its byline links to a profile in Covers' official
     analyst directory with the same name; pre-game only; spread / moneyline / total only. One source ('covers_experts');
@@ -573,7 +573,7 @@ def snapshot_covers_experts(today: str) -> list:
         from bs4 import BeautifulSoup
     except ImportError:
         log("  covers_experts: bs4 missing")
-        return []
+        return [], []
     H = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/125 Safari/537.36",
          "Accept": "text/html"}
 
@@ -587,7 +587,7 @@ def snapshot_covers_experts(today: str) -> list:
     index = get("https://www.covers.com/picks")
     if not directory or not index:
         log("  covers_experts: directory/index unavailable")
-        return []
+        return [], []
     D = BeautifulSoup(directory, "html.parser")
     writers = {}
     for a in D.select("h2 a[href]"):
@@ -611,6 +611,7 @@ def snapshot_covers_experts(today: str) -> list:
                 scan(html)
     SPORT = {"NFL": "NFL", "NCAAF": "NCAAF", "NBA": "NBA", "NCAAB": "NCAAB", "MLB": "MLB", "NHL": "NHL", "WNBA": "WNBA"}
 
+    cprops = []
     dbg = {"nohtml": 0, "noevent": 0, "started": 0, "cards": 0, "unverified": 0, "unparsed": 0, "samples": []}
 
     def one(path):
@@ -675,8 +676,16 @@ def snapshot_covers_experts(today: str) -> list:
         if not sport:
             dbg["nosport"] = dbg.get("nosport", 0) + 1
             return []
-        hn = [home, home.split()[-1]]
-        an = [away, away.split()[-1]]
+        def _al(t, full):
+            xs = [full, full.split()[-1]]
+            for k in ("alternateName", "abbreviation", "shortName"):
+                v = t.get(k)
+                if isinstance(v, str) and v.strip():
+                    xs.append(v.strip())
+            return xs
+        hn, an = _al(ev["homeTeam"], home), _al(ev["awayTeam"], away)
+        if len(dbg["samples"]) < 1:
+            dbg["samples"].append({"homeTeam": {k: v for k, v in ev["homeTeam"].items() if k != "image"}})
         out = []
         if len(dbg["samples"]) < 2:
             dbg["samples"].append({"len": len(html), "pick-cards": html.count("pick-cards"), "writers": html.count("/writers/"),
@@ -692,9 +701,20 @@ def snapshot_covers_experts(today: str) -> list:
             name = by.get_text(" ", strip=True)
             if writers.get(prof) != name:
                 dbg["unverified"] += 1
+                if len(dbg["samples"]) < 5:
+                    dbg["samples"].append(("unv", prof, name, writers.get(prof)))
                 continue
             sel = card.select_one(".w-100.fw-bold")
-            r = parse_pickswise_selection(sel.get_text(" ", strip=True) if sel else "", hn, an)
+            seltxt = _re.sub(r"\s*\([+-]\d{2,4}\)\s*$", "", sel.get_text(" ", strip=True) if sel else "").strip()
+            pm = _re.match(r"^(.+?)\s+([ou])(\d+(?:\.\d+)?)\s+(.+)$", seltxt)
+            if pm:
+                label = _PS_STAT.get(pm.group(4).strip().lower().replace("scored", "").strip())
+                if label:
+                    cprops.append({"source": "covers_experts", "sport": sport, "player": pm.group(1).strip(), "prop_type": label,
+                                   "line": float(pm.group(3)), "side": "OVER" if pm.group(2) == "o" else "UNDER",
+                                   "expert": name, "implied_prob": None})
+                continue
+            r = parse_pickswise_selection(seltxt, hn, an)
             if not r:
                 dbg["unparsed"] += 1
                 if len(dbg["samples"]) < 6:
@@ -712,8 +732,9 @@ def snapshot_covers_experts(today: str) -> list:
             records.extend(res)
     log(f"  covers_experts debug: { {k: v for k, v in dbg.items()} }")
     uniq = {(r["matchup"], r["market"], r["pick"], r["line"], r["expert"]): r for r in records}
-    log(f"  covers_experts: {len(uniq)} analyst picks from {min(len(games), 120)} game pages ({len(writers)} verified analysts)")
-    return list(uniq.values())
+    cprops = list({(r["player"], r["prop_type"], r["line"], r["side"], r["expert"]): r for r in cprops}.values())
+    log(f"  covers_experts: {len(uniq)} game picks + {len(cprops)} prop picks from {min(len(games), 120)} game pages ({len(writers)} verified analysts)")
+    return list(uniq.values()), cprops
 
 
 _PS_SPORT = {"nfl": "NFL", "nba": "NBA", "nhl": "NHL", "mlb": "MLB", "wnba": "WNBA",
@@ -754,7 +775,8 @@ def parse_pickswise_selection(title, home_names, away_names):
 _PS_STAT = {"points": "Points", "rebounds": "Rebounds", "assists": "Assists", "steals": "Steals", "blocks": "Blocks",
             "threes made": "3-Pointers Made", "3-pointers made": "3-Pointers Made",
             "receiving yards": "Receiving Yards", "rushing yards": "Rushing Yards", "passing yards": "Passing Yards",
-            "goals": "Goals", "shots on goal": "Shots on Goal"}
+            "goals": "Goals", "shots on goal": "Shots on Goal",
+            "rebounds": "Rebounds", "total rebounds": "Rebounds", "assists": "Assists", "3-pointers": "3-Pointers Made"}
 
 
 def parse_pickswise_prop(title):
@@ -893,7 +915,7 @@ def main() -> int:
         debug_info["steps"].append(f"sportsline: {len(sl_records)}")
         pw_records = snapshot_pickwatch(today)
         debug_info["steps"].append(f"pickwatch: {len(pw_records)}")
-        ce_records = snapshot_covers_experts(today)
+        ce_records, ce_props = snapshot_covers_experts(today)
         debug_info["steps"].append(f"covers_experts: {len(ce_records)}")
         vs_records = snapshot_vsin_experts(today)
         debug_info["steps"].append(f"vsin: {len(vs_records)}")
@@ -901,7 +923,7 @@ def main() -> int:
         debug_info["steps"].append(f"pickswise: {len(ps_records)} games / {len(ps_props)} props")
         rm_games, rm_props = snapshot_rithmm(today)
         debug_info["steps"].append(f"rithmm: {len(rm_games)} games / {len(rm_props)} props")
-        props_records = props_records + rm_props + ps_props
+        props_records = props_records + rm_props + ps_props + ce_props
         game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + vs_records + ce_records + rm_games
     except Exception as e:
         import traceback
