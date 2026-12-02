@@ -655,7 +655,12 @@ def snapshot_covers_experts(today: str) -> list:
             dbg["noevent"] += 1
             return []
         try:
-            ko = _dt.fromisoformat(str(ev["startDate"]).replace("Z", "+00:00"))
+            import html as _hh
+            _sd = _hh.unescape(str(ev["startDate"])).strip()   # Covers: "12/03/2026 01:00:00 +00:00"
+            try:
+                ko = _dt.strptime(_sd, "%m/%d/%Y %H:%M:%S %z")
+            except ValueError:
+                ko = _dt.fromisoformat(_sd.replace("Z", "+00:00"))
             if ko.tzinfo is None or ko.timestamp() <= _tm.time():
                 dbg["started"] += 1
                 return []
