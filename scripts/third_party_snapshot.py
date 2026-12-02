@@ -561,6 +561,112 @@ def snapshot_vsin_experts(today: str) -> list:
     return records
 
 
+def snapshot_covers_experts(today: str) -> list:
+    """Covers' named human analysts (free expert picks) from their public game pages. Ported from the Research
+    Lab's editorialCoversExperts.ts: an expert card counts only if its byline links to a profile in Covers' official
+    analyst directory with the same name; pre-game only; spread / moneyline / total only. One source ('covers_experts');
+    NOT the computer/consensus picks we already record as 'covers'."""
+    import re as _re, time as _tm, json as _js
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime as _dt
+    try:
+        from bs4 import BeautifulSoup
+    except ImportError:
+        log("  covers_experts: bs4 missing")
+        return []
+    H = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/125 Safari/537.36",
+         "Accept": "text/html"}
+
+    def get(u):
+        try:
+            r = requests.get(u, headers=H, timeout=25)
+            return r.text if r.status_code == 200 else None
+        except Exception:
+            return None
+    directory = get("https://www.covers.com/writers")
+    index = get("https://www.covers.com/picks")
+    if not directory or not index:
+        log("  covers_experts: directory/index unavailable")
+        return []
+    D = BeautifulSoup(directory, "html.parser")
+    writers = {}
+    for a in D.select("h2 a[href]"):
+        m = _re.match(r"^(?:https://www\.covers\.com)?(/writers/[a-z0-9-]+)/?$", a["href"])
+        if m:
+            writers[m.group(1)] = a.get_text(" ", strip=True)
+    GAME = _re.compile(r"^/sport/[a-z]+/[a-z0-9-]+/matchup/\d+/picks$")
+    LEAGUE = _re.compile(r"^/picks/(?:nfl|ncaaf|nba|ncaab|mlb|nhl|wnba)$")
+    games, leagues = set(), set()
+    def scan(html):
+        for a in BeautifulSoup(html, "html.parser").select("a[href]"):
+            h = a["href"].replace("https://www.covers.com", "").split("?")[0].split("#")[0]
+            if GAME.match(h):
+                games.add(h)
+            elif LEAGUE.match(h):
+                leagues.add(h)
+    scan(index)
+    with ThreadPoolExecutor(4) as ex:
+        for html in ex.map(lambda l: get("https://www.covers.com" + l), sorted(leagues)):
+            if html:
+                scan(html)
+    SPORT = {"NFL": "NFL", "NCAAF": "NCAAF", "NBA": "NBA", "NCAAB": "NCAAB", "MLB": "MLB", "NHL": "NHL", "WNBA": "WNBA"}
+
+    def one(path):
+        html = get("https://www.covers.com" + path)
+        if not html:
+            return []
+        B = BeautifulSoup(html, "html.parser")
+        ev = None
+        for sc in B.select('script[type="application/ld+json"]'):
+            try:
+                d = _js.loads(sc.string or "")
+            except Exception:
+                continue
+            for x in (d if isinstance(d, list) else [d]):
+                if isinstance(x, dict) and x.get("@type") == "SportsEvent":
+                    ev = x
+        if not ev:
+            return []
+        try:
+            ko = _dt.fromisoformat(str(ev["startDate"]).replace("Z", "+00:00"))
+            if ko.tzinfo is None or ko.timestamp() <= _tm.time():
+                return []
+            home, away = ev["homeTeam"]["name"], ev["awayTeam"]["name"]
+            sport = SPORT.get(str(ev["homeTeam"].get("sport") or (ev["homeTeam"].get("memberOf") or {}).get("name") or "").upper())
+        except Exception:
+            return []
+        if not sport:
+            return []
+        hn = [home, home.split()[-1]]
+        an = [away, away.split()[-1]]
+        out = []
+        for card in B.select(".pick-cards-expert-component"):
+            by = card.select_one('.profile-card a[href*="/writers/"]')
+            if not by:
+                continue
+            prof = _re.sub(r"^https://www\.covers\.com", "", by["href"]).rstrip("/")
+            name = by.get_text(" ", strip=True)
+            if writers.get(prof) != name:
+                continue
+            sel = card.select_one(".w-100.fw-bold")
+            r = parse_pickswise_selection(sel.get_text(" ", strip=True) if sel else "", hn, an)
+            if not r:
+                continue
+            market, pick, line = r
+            if market in ("SPREAD", "MONEYLINE"):
+                pick = home if pick == "home" else away
+            out.append({"source": "covers_experts", "sport": sport, "matchup": f"{away} @ {home}", "home": home,
+                        "away": away, "market": market, "pick": pick, "line": line, "expert": name, "implied_prob": None})
+        return out
+    records = []
+    with ThreadPoolExecutor(4) as ex:
+        for res in ex.map(one, sorted(games)[:120]):
+            records.extend(res)
+    uniq = {(r["matchup"], r["market"], r["pick"], r["line"], r["expert"]): r for r in records}
+    log(f"  covers_experts: {len(uniq)} analyst picks from {min(len(games), 120)} game pages ({len(writers)} verified analysts)")
+    return list(uniq.values())
+
+
 _PS_SPORT = {"nfl": "NFL", "nba": "NBA", "nhl": "NHL", "mlb": "MLB", "wnba": "WNBA",
              "college-football": "NCAAF", "ncaaf": "NCAAF", "cfb": "NCAAF",
              "college-basketball": "NCAAB", "ncaab": "NCAAB", "cbb": "NCAAB"}
@@ -738,6 +844,8 @@ def main() -> int:
         debug_info["steps"].append(f"sportsline: {len(sl_records)}")
         pw_records = snapshot_pickwatch(today)
         debug_info["steps"].append(f"pickwatch: {len(pw_records)}")
+        ce_records = snapshot_covers_experts(today)
+        debug_info["steps"].append(f"covers_experts: {len(ce_records)}")
         vs_records = snapshot_vsin_experts(today)
         debug_info["steps"].append(f"vsin: {len(vs_records)}")
         ps_records, ps_props = snapshot_pickswise(today)
@@ -745,7 +853,7 @@ def main() -> int:
         rm_games, rm_props = snapshot_rithmm(today)
         debug_info["steps"].append(f"rithmm: {len(rm_games)} games / {len(rm_props)} props")
         props_records = props_records + rm_props + ps_props
-        game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + vs_records + rm_games
+        game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + vs_records + ce_records + rm_games
     except Exception as e:
         import traceback
         debug_info["error"] = f"{e}\n{traceback.format_exc()}"
