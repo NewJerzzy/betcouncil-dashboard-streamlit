@@ -451,6 +451,116 @@ def snapshot_pickwatch(today: str) -> list:
     return records
 
 
+_VSIN_ESPN = {"nfl": ("football/nfl", "NFL"), "college-football": ("football/college-football", "NCAAF"),
+              "cfb": ("football/college-football", "NCAAF"), "nba": ("basketball/nba", "NBA"),
+              "wnba": ("basketball/wnba", "WNBA"), "mlb": ("baseball/mlb", "MLB"), "nhl": ("hockey/nhl", "NHL"),
+              "college-basketball": ("basketball/mens-college-basketball", "NCAAB"),
+              "cbb": ("basketball/mens-college-basketball", "NCAAB")}
+
+
+def snapshot_vsin_experts(today: str) -> list:
+    """VSiN public editorial 'Pick:' / 'Best Bet:' lines (WordPress API, no login; subscriber picks never touched).
+    Ported from the Research Lab's vsinPublicExpertPicks.ts. A pick is kept ONLY when the official ESPN schedule
+    gives one unambiguous upcoming game for it; spread/ML/total on that game, else skipped. One source ('vsin')."""
+    import re as _re, html as _html, time as _tm
+    from datetime import datetime as _dt, timedelta as _td
+    H = {"accept": "application/json", "user-agent": "Mozilla/5.0"}
+    base = "https://vsin.com/wp-json/wp/v2"
+    after = (_dt.now(timezone.utc) - _td(hours=36)).strftime("%Y-%m-%dT%H:%M:%S")
+    try:
+        posts = requests.get(f"{base}/posts", headers=H, timeout=30, params={
+            "search": "best bets", "per_page": 30, "orderby": "date", "order": "desc", "after": after,
+            "_fields": "id,date_gmt,link,title,content,author"}).json()
+        ids = sorted({int(p["author"]) for p in posts if str(p.get("author", "")).isdigit()})
+        users = requests.get(f"{base}/users", headers=H, timeout=30,
+                             params={"include": ",".join(map(str, ids)), "per_page": 100, "_fields": "id,name"}).json() if ids else []
+    except Exception as e:
+        log(f"  vsin: fetch error — {e}")
+        return []
+    author = {int(u["id"]): u.get("name") for u in users if isinstance(u, dict) and u.get("id")}
+
+    def clean(t):
+        t = _re.sub(r"<br\s*/?>|<[^>]+>", " ", t)
+        return _re.sub(r"\s+", " ", _html.unescape(t)).strip()
+
+    picks = []
+    for post in posts:
+        try:
+            seg = _re.sub(r"^https?://[^/]+/", "", post["link"]).split("/")[0]
+            if seg not in _VSIN_ESPN:
+                continue
+            title = clean(post["title"]["rendered"])
+            heading = prev = None
+            for tag, body in _re.findall(r"<(h[2-4]|p)\b[^>]*>([\s\S]*?)</\1>", post["content"]["rendered"], _re.I):
+                text = clean(body)
+                if tag.lower().startswith("h"):
+                    heading = text
+                m = _re.search(r"(?:^|\s)(?:Pick|(?:[A-Za-z ]{0,40})?Best Bets?):\s*(.{3,220})$", text, _re.I)
+                if m and not _re.match(r"^(none|n/a|tbd)$", m.group(1).strip(), _re.I):
+                    picks.append({"league": seg, "sel": m.group(1).strip(), "ctx": " ".join(x for x in (heading, prev, title) if x),
+                                  "author": author.get(int(post.get("author", 0)), "VSiN analyst")})
+                if tag.lower() == "p" and text:
+                    prev = text
+        except Exception:
+            continue
+    # official schedule: today + tomorrow (UTC) per league that has picks
+    events = {}
+    now = _dt.now(timezone.utc)
+    for lg in {p["league"] for p in picks}:
+        path, label = _VSIN_ESPN[lg]
+        for off in (0, 1, 2):
+            d = (now + _td(days=off)).strftime("%Y%m%d")
+            try:
+                sb = requests.get(f"https://site.api.espn.com/apis/site/v2/sports/{path}/scoreboard",
+                                  params={"dates": d, "limit": 300}, timeout=30).json()
+            except Exception:
+                continue
+            for ev in sb.get("events", []):
+                try:
+                    c = ev["competitions"][0]
+                    h = next(x for x in c["competitors"] if x["homeAway"] == "home")["team"]
+                    a = next(x for x in c["competitors"] if x["homeAway"] == "away")["team"]
+                    ko = _dt.fromisoformat(ev["date"].replace("Z", "+00:00"))
+                    if ko <= now or ko > now + _td(hours=36) or ev["status"]["type"]["state"] != "pre":
+                        continue
+                    al = lambda t: [x for x in (t.get("displayName"), t.get("shortDisplayName"), t.get("name"), t.get("location")) if x]
+                    events.setdefault(lg, []).append({"home": h["displayName"], "away": a["displayName"],
+                                                      "hn": al(h), "an": al(a), "label": label})
+                except Exception:
+                    continue
+
+    def has(text, name):
+        return bool(_re.search(r"(?<![A-Za-z0-9])" + _re.escape(name) + r"(?![A-Za-z0-9])", text, _re.I))
+
+    records, unresolved = [], 0
+    for pk in picks:
+        sel = pk["sel"]
+        sel_clean = _re.sub(r"\s*\(?[+-]\d{3,4}\)?\s*$", "", sel).strip()   # drop trailing American odds
+        cands = []
+        for e in events.get(pk["league"], []):
+            in_sel_h = any(has(sel_clean, n) for n in e["hn"]); in_sel_a = any(has(sel_clean, n) for n in e["an"])
+            in_ctx_h = any(has(pk["ctx"], n) for n in e["hn"]); in_ctx_a = any(has(pk["ctx"], n) for n in e["an"])
+            if (in_sel_h or in_sel_a) and not (in_sel_h and in_sel_a) or (in_ctx_h and in_ctx_a and _re.match(r"^(over|under)\b", sel_clean, _re.I)):
+                cands.append(e)
+        if len(cands) != 1:
+            unresolved += 1
+            continue
+        e = cands[0]
+        r = parse_pickswise_selection(sel_clean, e["hn"] + [e["home"]], e["an"] + [e["away"]])
+        if not r:
+            # "Team -3" etc. with the team given by short alias only is handled above; anything else is skipped
+            unresolved += 1
+            continue
+        market, pick, line = r
+        if market in ("SPREAD", "MONEYLINE"):
+            pick = e["home"] if pick == "home" else e["away"]
+        records.append({"source": "vsin", "sport": e["label"], "matchup": f"{e['away']} @ {e['home']}", "home": e["home"],
+                        "away": e["away"], "market": market, "pick": pick, "line": line, "expert": pk["author"],
+                        "implied_prob": None})
+    log(f"  vsin: {len(records)} expert picks from {len(picks)} labeled lines ({unresolved} unresolved/ungradable)")
+    return records
+
+
 _PS_SPORT = {"nfl": "NFL", "nba": "NBA", "nhl": "NHL", "mlb": "MLB", "wnba": "WNBA",
              "college-football": "NCAAF", "ncaaf": "NCAAF", "cfb": "NCAAF",
              "college-basketball": "NCAAB", "ncaab": "NCAAB", "cbb": "NCAAB"}
@@ -628,12 +738,14 @@ def main() -> int:
         debug_info["steps"].append(f"sportsline: {len(sl_records)}")
         pw_records = snapshot_pickwatch(today)
         debug_info["steps"].append(f"pickwatch: {len(pw_records)}")
+        vs_records = snapshot_vsin_experts(today)
+        debug_info["steps"].append(f"vsin: {len(vs_records)}")
         ps_records, ps_props = snapshot_pickswise(today)
         debug_info["steps"].append(f"pickswise: {len(ps_records)} games / {len(ps_props)} props")
         rm_games, rm_props = snapshot_rithmm(today)
         debug_info["steps"].append(f"rithmm: {len(rm_games)} games / {len(rm_props)} props")
         props_records = props_records + rm_props + ps_props
-        game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + rm_games
+        game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + vs_records + rm_games
     except Exception as e:
         import traceback
         debug_info["error"] = f"{e}\n{traceback.format_exc()}"
