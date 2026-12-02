@@ -893,8 +893,14 @@ def snapshot_gamescript(today: str):
                 else:
                     skipped += 1
                 continue
+            hm = _re.match(r"^(.+?)\s+(over|under)\s+(\d+(?:\.\d+)?)\s+(.+)$", str(l.get("heading") or "").strip(), _re.I)
+            if hm and _PS_STAT.get(hm.group(4).strip().lower()):
+                props.append({"source": "gamescript", "sport": sport, "player": hm.group(1).strip(),
+                              "prop_type": _PS_STAT[hm.group(4).strip().lower()], "line": float(hm.group(3)),
+                              "side": hm.group(2).upper(), "expert": expert, "implied_prob": None})
+                continue
             home, away = g.get("home_competitor_name"), g.get("away_competitor_name")
-            res = parse_pickswise_selection(l.get("heading"), [home] if home else [], [away] if away else [])
+            res = parse_pickswise_selection(_re.sub(r"\s+(spread|ml|moneyline)$", "", str(l.get("heading") or ""), flags=_re.I), [home] if home else [], [away] if away else [])
             if not (home and away and res):
                 skipped += 1
                 if len(samples) < 6:
