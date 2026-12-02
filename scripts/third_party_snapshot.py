@@ -844,6 +844,89 @@ _BP_SAFE = {
 }
 
 
+def snapshot_gamescript(today: str):
+    """GameScript public feeds (no login): human cappers (single-leg only; parlays are not independent picks)
+    and the provider's AI prop picks (attributed 'GameScript · AI', comparison evidence). Props only use
+    verified-safe stat labels; team picks only when the heading parses with certainty."""
+    import re as _re, time as _tm
+    from datetime import datetime as _dt
+    hdr = {"accept": "application/json", "user-agent": "Mozilla/5.0"}
+    feeds = []
+    for path in ("get_capper_picks", "get_ai_picks"):
+        try:
+            d = requests.get(f"https://gamescript.ai/api/{path}", timeout=30, headers=hdr).json()
+            feeds.append(d if isinstance(d, list) else [])
+        except Exception as e:
+            log(f"  gamescript {path}: fetch error — {e}")
+            feeds.append([])
+    names = {"DAN": "Dan Gamble", "LOCK": "Harry Lock", "PARLAYBAE": "Parlay Bae", "PARLAYCHEF": "Parlay Chef", "MAPLE": "Maple Mack"}
+    def _ko(dt):
+        try:
+            return _dt.fromisoformat(str(dt).replace("Z", "+00:00")).timestamp()
+        except Exception:
+            return None
+    def _label(prop):
+        t = _re.sub(r"^[A-Z]+_", "", str(prop or ""))
+        t = _re.sub(r"([a-z])([A-Z])", r"\1 \2", t).replace("_", " ").strip().lower()
+        return _PS_STAT.get(t)
+    def _sport(lg):
+        return _PS_SPORT.get(str(lg or "").lower())
+    records, props, skipped, samples = [], [], 0, []
+    for r in feeds[0]:
+        try:
+            legs = r.get("picks") or []
+            if len(legs) != 1:
+                continue
+            l, g = legs[0], (legs[0].get("game") or {})
+            ko = _ko(l.get("game_datetime") or g.get("datetime"))
+            sport = _sport(r.get("league"))
+            if not sport or not ko or ko <= _tm.time() or ko > _tm.time() + 36 * 3600:
+                continue
+            expert = "GameScript · " + names.get(r.get("capper"), str(r.get("capper")))
+            player = (l.get("player") or {}).get("name")
+            side = str(l.get("side") or "").upper()
+            if player:
+                lab = _label(l.get("prop"))
+                if lab and side in ("OVER", "UNDER") and isinstance(l.get("line"), (int, float)):
+                    props.append({"source": "gamescript", "sport": sport, "player": player, "prop_type": lab,
+                                  "line": float(l["line"]), "side": side, "expert": expert, "implied_prob": None})
+                else:
+                    skipped += 1
+                continue
+            home, away = g.get("home_competitor_name"), g.get("away_competitor_name")
+            res = parse_pickswise_selection(l.get("heading"), [home] if home else [], [away] if away else [])
+            if not (home and away and res):
+                skipped += 1
+                if len(samples) < 6:
+                    samples.append(str(l.get("heading"))[:50])
+                continue
+            market, pick, line = res
+            if market in ("SPREAD", "MONEYLINE"):
+                pick = home if pick == "home" else away
+            records.append({"source": "gamescript", "sport": sport, "matchup": f"{away} @ {home}", "home": home,
+                            "away": away, "market": market, "pick": pick, "line": line, "expert": expert, "implied_prob": None})
+        except Exception:
+            continue
+    nai = 0
+    for r in feeds[1]:
+        try:
+            g = r.get("game") or {}
+            ko, sport = _ko(g.get("datetime")), _sport(r.get("league"))
+            player = (r.get("player") or {}).get("name")
+            side, lab = str(r.get("side") or "").upper(), _label(r.get("prop"))
+            if (not sport or not ko or ko <= _tm.time() or ko > _tm.time() + 36 * 3600 or r.get("decision") != "pick"
+                    or not player or not lab or side not in ("OVER", "UNDER") or not isinstance(r.get("line"), (int, float))):
+                continue
+            props.append({"source": "gamescript", "sport": sport, "player": player, "prop_type": lab,
+                          "line": float(r["line"]), "side": side, "expert": "GameScript · AI", "implied_prob": None})
+            nai += 1
+        except Exception:
+            continue
+    props = list({(x["player"], x["prop_type"], x["line"], x["side"], x["expert"]): x for x in props}.values())
+    log(f"  gamescript: {len(records)} game + {len(props)} prop picks ({nai} AI), feeds {len(feeds[0])}/{len(feeds[1])}, {skipped} unparsed e.g. {samples}")
+    return records, props
+
+
 def snapshot_bettingpros_props(today: str) -> list:
     """BettingPros recommended-side props (bet_signals probability) from the combined Gist."""
     combined = gist_read("betcouncil_bettingpros_combined.json") or {}
@@ -922,10 +1005,12 @@ def main() -> int:
         debug_info["steps"].append(f"vsin: {len(vs_records)}")
         ps_records, ps_props = snapshot_pickswise(today)
         debug_info["steps"].append(f"pickswise: {len(ps_records)} games / {len(ps_props)} props")
+        gs_games, gs_props = snapshot_gamescript(today)
+        debug_info["steps"].append(f"gamescript: {len(gs_games)} games / {len(gs_props)} props")
         rm_games, rm_props = snapshot_rithmm(today)
         debug_info["steps"].append(f"rithmm: {len(rm_games)} games / {len(rm_props)} props")
-        props_records = props_records + rm_props + ps_props + ce_props
-        game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + vs_records + ce_records + rm_games
+        props_records = props_records + rm_props + ps_props + gs_props + ce_props
+        game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + vs_records + ce_records + gs_games + rm_games
     except Exception as e:
         import traceback
         debug_info["error"] = f"{e}\n{traceback.format_exc()}"
