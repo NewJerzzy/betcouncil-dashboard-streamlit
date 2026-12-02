@@ -660,10 +660,12 @@ def snapshot_covers_experts(today: str) -> list:
                 dbg["started"] += 1
                 return []
             home, away = ev["homeTeam"]["name"], ev["awayTeam"]["name"]
-            sport = SPORT.get(str(ev["homeTeam"].get("sport") or (ev["homeTeam"].get("memberOf") or {}).get("name") or "").upper())
+            sport = SPORT.get(str(ev["homeTeam"].get("sport") or (ev["homeTeam"].get("memberOf") or {}).get("name") or "").upper()) \
+                or SPORT.get(path.split("/")[3].upper())   # fall back to /sport/<sport>/<league>/matchup/...
         except Exception:
             return []
         if not sport:
+            dbg["nosport"] = dbg.get("nosport", 0) + 1
             return []
         hn = [home, home.split()[-1]]
         an = [away, away.split()[-1]]
