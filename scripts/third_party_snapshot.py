@@ -915,7 +915,8 @@ def main() -> int:
         debug_info["steps"].append(f"sportsline: {len(sl_records)}")
         pw_records = snapshot_pickwatch(today)
         debug_info["steps"].append(f"pickwatch: {len(pw_records)}")
-        ce_records, ce_props = snapshot_covers_experts(today)
+        # Covers named-analyst collector is parked (0 verified picks after 3 tries; needs a browser-grade parse). Enable with COVERS_EXPERTS=1.
+        ce_records, ce_props = snapshot_covers_experts(today) if os.environ.get("COVERS_EXPERTS") == "1" else ([], [])
         debug_info["steps"].append(f"covers_experts: {len(ce_records)}")
         vs_records = snapshot_vsin_experts(today)
         debug_info["steps"].append(f"vsin: {len(vs_records)}")
