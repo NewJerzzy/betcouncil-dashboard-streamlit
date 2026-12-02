@@ -451,6 +451,77 @@ def snapshot_pickwatch(today: str) -> list:
     return records
 
 
+_PS_SPORT = {"nfl": "NFL", "nba": "NBA", "nhl": "NHL", "mlb": "MLB", "wnba": "WNBA",
+             "college-football": "NCAAF", "ncaaf": "NCAAF", "cfb": "NCAAF",
+             "college-basketball": "NCAAB", "ncaab": "NCAAB", "cbb": "NCAAB"}
+
+
+def parse_pickswise_selection(title, home_names, away_names):
+    """Pickswise 'selection' text -> (market, pick, line_home_relative) or None. Team spreads/ML/totals only;
+    anything it cannot read with certainty (props, parlays, alt lines) returns None -- never guessed."""
+    import re as _re
+    t = str(title or "").strip()
+    m = _re.match(r"^(over|under)\s+(\d+(?:\.\d+)?)\b", t, _re.I)
+    if m:
+        return "TOTAL", f"{m.group(1).upper()} {float(m.group(2)):g}", float(m.group(2))
+    def side_of(name):
+        n = name.strip().lower()
+        if any(n == h.lower() for h in home_names):
+            return "home"
+        if any(n == a.lower() for a in away_names):
+            return "away"
+        return None
+    m = _re.match(r"^(.+?)\s+([+-]\d+(?:\.\d+)?)$", t)
+    if m and side_of(m.group(1)):
+        v = float(m.group(2))
+        return "SPREAD", ("home" if side_of(m.group(1)) == "home" else "away"), (v if side_of(m.group(1)) == "home" else -v)
+    m = _re.match(r"^(.+?)\s+(?:ML|moneyline|to win)$", t, _re.I)
+    if m and side_of(m.group(1)):
+        return "MONEYLINE", side_of(m.group(1)), 0
+    return None
+
+
+def snapshot_pickswise(today: str) -> list:
+    """Pickswise human-expert picks from its public API (no login). One source ('pickswise'); each expert's
+    explicit selection is kept with attribution. Pre-game, pending picks on spread / moneyline / total only."""
+    try:
+        data = requests.get("https://api-prd.pickswise.com/api/v1/picks", timeout=30,
+                            headers={"accept": "application/json", "user-agent": "Mozilla/5.0"}).json().get("data", [])
+    except Exception as e:
+        log(f"  pickswise: fetch error — {e}")
+        return []
+    import time as _tm
+    from datetime import datetime as _dt
+    records, skipped, samples = [], 0, []
+    for p in data:
+        try:
+            ev, eo, au = p.get("event") or {}, p.get("eventOdds") or {}, p.get("author") or {}
+            sport = _PS_SPORT.get(str((ev.get("league") or {}).get("slug") or "").lower())
+            ko = _dt.fromisoformat(str(ev.get("startsAt")).replace("Z", "+00:00")).timestamp()
+            if not sport or ev.get("isLive") or ev.get("isCompleted") or ko <= _tm.time() or ko > _tm.time() + 36 * 3600:
+                continue
+            ht, at = ev.get("homeTeam") or {}, ev.get("awayTeam") or {}
+            hn = [x for x in (ht.get("longName"), ht.get("mediumName"), ht.get("shortName")) if x]
+            an = [x for x in (at.get("longName"), at.get("mediumName"), at.get("shortName")) if x]
+            home, away = ht.get("longName") or ht.get("mediumName"), at.get("longName") or at.get("mediumName")
+            r = parse_pickswise_selection(eo.get("title"), hn, an)
+            if not (home and away and r):
+                skipped += 1
+                if len(samples) < 6:
+                    samples.append(str(eo.get("title"))[:50])
+                continue
+            market, pick, line = r
+            if market in ("SPREAD", "MONEYLINE"):
+                pick = home if pick == "home" else away
+            records.append({"source": "pickswise", "sport": sport, "matchup": f"{away} @ {home}", "home": home,
+                            "away": away, "market": market, "pick": pick, "line": line,
+                            "expert": au.get("name") or "Pickswise expert", "implied_prob": None})
+        except Exception:
+            continue
+    log(f"  pickswise: {len(records)} expert picks, {len(data)} fetched, {skipped} unparsed e.g. {samples}")
+    return records
+
+
 # Only labels the grader's stat mapper resolves CORRECTLY (verified); combos / receptions / attempts
 # etc. map to the wrong stat there, so they are deliberately left out rather than mis-graded.
 _BP_SAFE = {
@@ -531,10 +602,12 @@ def main() -> int:
         debug_info["steps"].append(f"sportsline: {len(sl_records)}")
         pw_records = snapshot_pickwatch(today)
         debug_info["steps"].append(f"pickwatch: {len(pw_records)}")
+        ps_records = snapshot_pickswise(today)
+        debug_info["steps"].append(f"pickswise: {len(ps_records)}")
         rm_games, rm_props = snapshot_rithmm(today)
         debug_info["steps"].append(f"rithmm: {len(rm_games)} games / {len(rm_props)} props")
         props_records = props_records + rm_props
-        game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + rm_games
+        game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + rm_games
     except Exception as e:
         import traceback
         debug_info["error"] = f"{e}\n{traceback.format_exc()}"
