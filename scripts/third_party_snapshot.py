@@ -668,6 +668,10 @@ def snapshot_covers_experts(today: str) -> list:
         hn = [home, home.split()[-1]]
         an = [away, away.split()[-1]]
         out = []
+        if len(dbg["samples"]) < 2:
+            dbg["samples"].append({"len": len(html), "pick-cards": html.count("pick-cards"), "writers": html.count("/writers/"),
+                                   "expert-component": html.count("expert-component"),
+                                   "classes": sorted({c for t in B.find_all(class_=True) for c in t["class"] if "pick" in c.lower()})[:12]})
         for card in B.select(".pick-cards-expert-component"):
             dbg["cards"] += 1
             by = card.select_one('.profile-card a[href*="/writers/"]')
