@@ -621,11 +621,34 @@ def snapshot_covers_experts(today: str) -> list:
         B = BeautifulSoup(html, "html.parser")
         ev = None
         for sc in B.select('script[type="application/ld+json"]'):
-            try:
-                d = _js.loads(sc.string or "")
-            except Exception:
-                continue
-            for x in (d if isinstance(d, list) else [d]):
+            # Covers' JSON-LD sometimes carries an extra closing brace: read balanced objects, not the whole string
+            raw, depth, start, quoted, esc = sc.string or sc.get_text() or "", 0, -1, False, False
+            docs = []
+            for i, ch in enumerate(raw):
+                if quoted:
+                    if esc:
+                        esc = False
+                    elif ch == "\\":
+                        esc = True
+                    elif ch == '"':
+                        quoted = False
+                    continue
+                if ch == '"':
+                    quoted = True
+                elif ch == "{":
+                    if depth == 0:
+                        start = i
+                    depth += 1
+                elif ch == "}" and depth > 0:
+                    depth -= 1
+                    if depth == 0:
+                        try:
+                            d = _js.loads(raw[start:i + 1])
+                            docs.append(d)
+                            docs.extend(d.get("@graph", []) if isinstance(d.get("@graph"), list) else [])
+                        except Exception:
+                            pass
+            for x in docs:
                 if isinstance(x, dict) and x.get("@type") == "SportsEvent":
                     ev = x
         if not ev:
