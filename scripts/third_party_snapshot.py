@@ -611,9 +611,12 @@ def snapshot_covers_experts(today: str) -> list:
                 scan(html)
     SPORT = {"NFL": "NFL", "NCAAF": "NCAAF", "NBA": "NBA", "NCAAB": "NCAAB", "MLB": "MLB", "NHL": "NHL", "WNBA": "WNBA"}
 
+    dbg = {"nohtml": 0, "noevent": 0, "started": 0, "cards": 0, "unverified": 0, "unparsed": 0, "samples": []}
+
     def one(path):
         html = get("https://www.covers.com" + path)
         if not html:
+            dbg["nohtml"] += 1
             return []
         B = BeautifulSoup(html, "html.parser")
         ev = None
@@ -626,10 +629,12 @@ def snapshot_covers_experts(today: str) -> list:
                 if isinstance(x, dict) and x.get("@type") == "SportsEvent":
                     ev = x
         if not ev:
+            dbg["noevent"] += 1
             return []
         try:
             ko = _dt.fromisoformat(str(ev["startDate"]).replace("Z", "+00:00"))
             if ko.tzinfo is None or ko.timestamp() <= _tm.time():
+                dbg["started"] += 1
                 return []
             home, away = ev["homeTeam"]["name"], ev["awayTeam"]["name"]
             sport = SPORT.get(str(ev["homeTeam"].get("sport") or (ev["homeTeam"].get("memberOf") or {}).get("name") or "").upper())
@@ -641,16 +646,22 @@ def snapshot_covers_experts(today: str) -> list:
         an = [away, away.split()[-1]]
         out = []
         for card in B.select(".pick-cards-expert-component"):
+            dbg["cards"] += 1
             by = card.select_one('.profile-card a[href*="/writers/"]')
             if not by:
+                dbg["unverified"] += 1
                 continue
             prof = _re.sub(r"^https://www\.covers\.com", "", by["href"]).rstrip("/")
             name = by.get_text(" ", strip=True)
             if writers.get(prof) != name:
+                dbg["unverified"] += 1
                 continue
             sel = card.select_one(".w-100.fw-bold")
             r = parse_pickswise_selection(sel.get_text(" ", strip=True) if sel else "", hn, an)
             if not r:
+                dbg["unparsed"] += 1
+                if len(dbg["samples"]) < 6:
+                    dbg["samples"].append((sel.get_text(" ", strip=True) if sel else None, home, away))
                 continue
             market, pick, line = r
             if market in ("SPREAD", "MONEYLINE"):
@@ -662,6 +673,7 @@ def snapshot_covers_experts(today: str) -> list:
     with ThreadPoolExecutor(4) as ex:
         for res in ex.map(one, sorted(games)[:120]):
             records.extend(res)
+    log(f"  covers_experts debug: { {k: v for k, v in dbg.items()} }")
     uniq = {(r["matchup"], r["market"], r["pick"], r["line"], r["expert"]): r for r in records}
     log(f"  covers_experts: {len(uniq)} analyst picks from {min(len(games), 120)} game pages ({len(writers)} verified analysts)")
     return list(uniq.values())
