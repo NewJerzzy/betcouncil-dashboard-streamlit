@@ -461,6 +461,7 @@ def parse_pickswise_selection(title, home_names, away_names):
     anything it cannot read with certainty (props, parlays, alt lines) returns None -- never guessed."""
     import re as _re
     t = str(title or "").strip()
+    _ml = bool(_re.match(r"^(?:moneyline|money line)\s*-\s*", t, _re.I))
     t = _re.sub(r"^(?:spread|point spread|moneyline|money line|total(?: points| goals| runs)?|totals|over/under)\s*-\s*", "", t, flags=_re.I)
     m = _re.match(r"^(over|under)\s+(\d+(?:\.\d+)?)\b", t, _re.I)
     if m:
@@ -479,10 +480,29 @@ def parse_pickswise_selection(title, home_names, away_names):
     m = _re.match(r"^(.+?)\s+(?:ML|moneyline|to win)$", t, _re.I)
     if m and side_of(m.group(1)):
         return "MONEYLINE", side_of(m.group(1)), 0
+    if _ml and side_of(t):
+        return "MONEYLINE", side_of(t), 0
     return None
 
 
-def snapshot_pickswise(today: str) -> list:
+# Verified-safe stat labels only (same rule as the other prop sources): combos/receptions are dropped.
+_PS_STAT = {"points": "Points", "rebounds": "Rebounds", "assists": "Assists", "steals": "Steals", "blocks": "Blocks",
+            "threes made": "3-Pointers Made", "3-pointers made": "3-Pointers Made",
+            "receiving yards": "Receiving Yards", "rushing yards": "Rushing Yards", "passing yards": "Passing Yards",
+            "goals": "Goals", "shots on goal": "Shots on Goal"}
+
+
+def parse_pickswise_prop(title):
+    """'Cooper Flagg - Threes Made Over 1.5' -> (player, label, side, line) or None."""
+    import re as _re
+    m = _re.match(r"^(.+?)\s+-\s+(.+?)\s+(over|under)\s+(\d+(?:\.\d+)?)$", str(title or "").strip(), _re.I)
+    if not m:
+        return None
+    label = _PS_STAT.get(m.group(2).strip().lower())
+    return (m.group(1).strip(), label, m.group(3).upper(), float(m.group(4))) if label else None
+
+
+def snapshot_pickswise(today: str):
     """Pickswise human-expert picks from its public API (no login). One source ('pickswise'); each expert's
     explicit selection is kept with attribution. Pre-game, pending picks on spread / moneyline / total only."""
     try:
@@ -490,10 +510,10 @@ def snapshot_pickswise(today: str) -> list:
                             headers={"accept": "application/json", "user-agent": "Mozilla/5.0"}).json().get("data", [])
     except Exception as e:
         log(f"  pickswise: fetch error — {e}")
-        return []
+        return [], []
     import time as _tm
     from datetime import datetime as _dt
-    records, skipped, samples = [], 0, []
+    records, props, skipped, samples = [], [], 0, []
     for p in data:
         try:
             ev, eo, au = p.get("event") or {}, p.get("eventOdds") or {}, p.get("author") or {}
@@ -505,6 +525,11 @@ def snapshot_pickswise(today: str) -> list:
             hn = [x for x in (ht.get("longName"), ht.get("mediumName"), ht.get("shortName")) if x]
             an = [x for x in (at.get("longName"), at.get("mediumName"), at.get("shortName")) if x]
             home, away = ht.get("longName") or ht.get("mediumName"), at.get("longName") or at.get("mediumName")
+            pp = parse_pickswise_prop(eo.get("title"))
+            if pp:
+                props.append({"source": "pickswise", "sport": sport, "player": pp[0], "prop_type": pp[1], "line": pp[3],
+                              "side": pp[2], "expert": au.get("name") or "Pickswise expert", "implied_prob": None})
+                continue
             r = parse_pickswise_selection(eo.get("title"), hn, an)
             if not (home and away and r):
                 skipped += 1
@@ -519,8 +544,8 @@ def snapshot_pickswise(today: str) -> list:
                             "expert": au.get("name") or "Pickswise expert", "implied_prob": None})
         except Exception:
             continue
-    log(f"  pickswise: {len(records)} expert picks, {len(data)} fetched, {skipped} unparsed e.g. {samples}")
-    return records
+    log(f"  pickswise: {len(records)} game picks + {len(props)} prop picks, {len(data)} fetched, {skipped} unparsed e.g. {samples}")
+    return records, props
 
 
 # Only labels the grader's stat mapper resolves CORRECTLY (verified); combos / receptions / attempts
@@ -603,11 +628,11 @@ def main() -> int:
         debug_info["steps"].append(f"sportsline: {len(sl_records)}")
         pw_records = snapshot_pickwatch(today)
         debug_info["steps"].append(f"pickwatch: {len(pw_records)}")
-        ps_records = snapshot_pickswise(today)
-        debug_info["steps"].append(f"pickswise: {len(ps_records)}")
+        ps_records, ps_props = snapshot_pickswise(today)
+        debug_info["steps"].append(f"pickswise: {len(ps_records)} games / {len(ps_props)} props")
         rm_games, rm_props = snapshot_rithmm(today)
         debug_info["steps"].append(f"rithmm: {len(rm_games)} games / {len(rm_props)} props")
-        props_records = props_records + rm_props
+        props_records = props_records + rm_props + ps_props
         game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + rm_games
     except Exception as e:
         import traceback
