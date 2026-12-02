@@ -461,6 +461,7 @@ def parse_pickswise_selection(title, home_names, away_names):
     anything it cannot read with certainty (props, parlays, alt lines) returns None -- never guessed."""
     import re as _re
     t = str(title or "").strip()
+    t = _re.sub(r"^(?:spread|point spread|moneyline|money line|total(?: points| goals| runs)?|totals|over/under)\s*-\s*", "", t, flags=_re.I)
     m = _re.match(r"^(over|under)\s+(\d+(?:\.\d+)?)\b", t, _re.I)
     if m:
         return "TOTAL", f"{m.group(1).upper()} {float(m.group(2)):g}", float(m.group(2))
