@@ -1103,7 +1103,7 @@ def snapshot_espn_experts(today: str):
             soup = BeautifulSoup(art["story"], "html.parser")
             log(f"  espn_experts: article {aid} '{str(art.get('headline'))[:60]}' h2s={[h.get_text()[:40] for h in soup.find_all('h2')][:8]} events={len(events)}")
             for h2 in soup.find_all("h2"):
-                sel = re.sub(r"\s+", " ", h2.get_text()).strip()
+                sel = re.sub(r"\s+", " ", h2.get_text().replace("\xa0", " ")).strip()
                 if not re.search(r"[+-]\d+(?:\.\d+)?|\b(?:OVER|UNDER)\s+\d", sel, re.I):
                     continue
                 key = re.sub(r"[^a-z0-9]", "", sel.lower())
@@ -1114,7 +1114,7 @@ def snapshot_espn_experts(today: str):
                     if len(cand) != 1:
                         continue
                 hm, aw = cand[0]
-                res = parse_pickswise_selection(sel, [hm], [aw])
+                res = parse_pickswise_selection(re.sub(r"\s+(?:vs\.?|at|@)\s+.+$", "", sel.replace("\xa0", " ").strip(), flags=re.I), [hm], [aw])
                 if not res:
                     continue
                 market, pick, line = res
