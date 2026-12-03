@@ -1053,6 +1053,85 @@ def snapshot_signalodds(today: str):
     return records, []
 
 
+def snapshot_espn_experts(today: str):
+    """ESPN public NFL early-bet articles (Bowen / Maldonado / Moody): explicit spread/total headings only,
+    event identity verified against ESPN's NFL scoreboard. NFL only; premium and prior-week text ignored."""
+    import time as _tm
+    from datetime import datetime as _dt
+    try:
+        from bs4 import BeautifulSoup
+    except Exception:
+        log("  espn_experts: bs4 missing")
+        return [], []
+    H = {"accept": "application/json", "user-agent": "Mozilla/5.0"}
+    authors = {"Bowen": "Matt Bowen", "Maldonado": "Pamela Maldonado", "Moody": "Eric Moody"}
+    try:
+        sb = requests.get("https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard", timeout=30, headers=H).json()
+        week = sb["week"]["number"]
+        events = []
+        for e in sb.get("events", []):
+            cs = e["competitions"][0]["competitors"]
+            hm = next(c["team"]["displayName"] for c in cs if c["homeAway"] == "home")
+            aw = next(c["team"]["displayName"] for c in cs if c["homeAway"] == "away")
+            ko = _dt.fromisoformat(str(e["date"]).replace("Z", "+00:00")).timestamp()
+            if ko > _tm.time():
+                events.append((hm, aw))
+        disc = requests.get("https://site.web.api.espn.com/apis/search/v2", timeout=30, headers=H,
+                            params={"query": f"NFL Week {week} early bets", "limit": 20}).json()
+        contents = [c for r in disc.get("results", []) for c in (r.get("contents") or [])]
+        ids = []
+        for c in contents:
+            link = c.get("link") or {}
+            web = link.get("web") if isinstance(link, dict) else str(link)
+            if (re.fullmatch(r"\d+", str(c.get("id"))) and "/espn/betting/story/" in str(web)
+                    and re.search(rf"\bWeek\s+{week}\b", str(c.get("displayName") or ""), re.I)):
+                ids.append(str(c["id"]))
+        ids = list(dict.fromkeys(ids))[:8]
+    except Exception as e:
+        log(f"  espn_experts: discovery error — {e}")
+        return [], []
+    records = []
+    for aid in ids:
+        try:
+            data = requests.get(f"https://content.core.api.espn.com/v1/sports/news/{aid}", timeout=30, headers=H).json()
+            art = next((a for a in data.get("headlines", []) if str(a.get("id")) == aid), None)
+            if not art or art.get("premium") is not False or art.get("root") != "espn/betting" or not isinstance(art.get("story"), str):
+                continue
+            posted = _dt.fromisoformat(str(art.get("originallyPosted") or art.get("published")).replace("Z", "+00:00")).timestamp()
+            if posted > _tm.time() or _tm.time() - posted > 10 * 86400:
+                continue
+            soup = BeautifulSoup(art["story"], "html.parser")
+            for h2 in soup.find_all("h2"):
+                sel = re.sub(r"\s+", " ", h2.get_text()).strip()
+                if not re.search(r"[+-]\d+(?:\.\d+)?|\b(?:OVER|UNDER)\s+\d", sel, re.I):
+                    continue
+                key = re.sub(r"[^a-z0-9]", "", sel.lower())
+                cand = [(hm, aw) for hm, aw in events if re.sub(r"[^a-z0-9]", "", hm.lower()) in key or re.sub(r"[^a-z0-9]", "", aw.lower()) in key]
+                if len(cand) != 1:
+                    # Totals headings name no team; need both teams in the heading to be certain.
+                    cand = [(hm, aw) for hm, aw in events if re.sub(r"[^a-z0-9]", "", hm.lower()) in key and re.sub(r"[^a-z0-9]", "", aw.lower()) in key]
+                    if len(cand) != 1:
+                        continue
+                hm, aw = cand[0]
+                res = parse_pickswise_selection(sel, [hm], [aw])
+                if not res:
+                    continue
+                market, pick, line = res
+                if market in ("SPREAD", "MONEYLINE"):
+                    pick = hm if pick == "home" else aw
+                for sib in h2.find_next_siblings():
+                    if sib.name == "h2":
+                        break
+                    m = re.match(r"^(Bowen|Maldonado|Moody):", sib.get_text().strip()) if sib.name == "p" else None
+                    if m:
+                        records.append({"source": "espn", "sport": "NFL", "matchup": f"{aw} @ {hm}", "home": hm, "away": aw,
+                                        "market": market, "pick": pick, "line": line, "expert": authors[m.group(1)], "implied_prob": None})
+        except Exception:
+            continue
+    log(f"  espn_experts: {len(records)} NFL picks from {len(ids)} articles (week {week})")
+    return records, []
+
+
 def snapshot_bettingpros_props(today: str) -> list:
     """BettingPros recommended-side props (bet_signals probability) from the combined Gist."""
     combined = gist_read("betcouncil_bettingpros_combined.json") or {}
@@ -1137,10 +1216,12 @@ def main() -> int:
         debug_info["steps"].append(f"sportscommand: {len(sc_games)} games")
         so_games, _so_p = snapshot_signalodds(today)
         debug_info["steps"].append(f"signalodds: {len(so_games)} games")
+        es_games, _es_p = snapshot_espn_experts(today)
+        debug_info["steps"].append(f"espn: {len(es_games)} games")
         rm_games, rm_props = snapshot_rithmm(today)
         debug_info["steps"].append(f"rithmm: {len(rm_games)} games / {len(rm_props)} props")
         props_records = props_records + rm_props + ps_props + gs_props + ce_props
-        game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + vs_records + ce_records + gs_games + sc_games + so_games + rm_games
+        game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + vs_records + ce_records + gs_games + sc_games + so_games + es_games + rm_games
     except Exception as e:
         import traceback
         debug_info["error"] = f"{e}\n{traceback.format_exc()}"
