@@ -933,6 +933,70 @@ def snapshot_gamescript(today: str):
     return records, props
 
 
+def snapshot_sportscommand(today: str):
+    """SportsCommand public prediction feed (model-authored; attributed 'SportsCommand · model').
+    Spread / moneyline / total only, exact selected_team + line from the source, pre-game only."""
+    import time as _tm
+    from datetime import datetime as _dt
+    sp = {"basketball_nba": "NBA", "americanfootball_nfl": "NFL", "icehockey_nhl": "NHL", "baseball_mlb": "MLB",
+          "basketball_ncaab": "NCAAB", "americanfootball_ncaaf": "NCAAF", "basketball_wnba": "WNBA"}
+    rows, off, total = [], 0, None
+    try:
+        while off < 5000:
+            d = requests.get("https://sportscommand.ai/api/predictions/live", params={"limit": 500, "offset": off},
+                             timeout=30, headers={"accept": "application/json", "user-agent": "Mozilla/5.0"})
+            if d.status_code != 200:
+                log(f"  sportscommand: HTTP {d.status_code}")
+                break
+            j = d.json()
+            page = j.get("predictions") or j.get("picks") or j.get("data") or (j if isinstance(j, list) else [])
+            rows += page
+            total = j.get("total_count", total) if isinstance(j, dict) else total
+            off += 500
+            if not page or not (isinstance(j, dict) and j.get("has_more")):
+                break
+    except Exception as e:
+        log(f"  sportscommand: fetch error — {e}")
+        return [], []
+    records, skipped, keys = [], 0, ""
+    if rows:
+        keys = ",".join(sorted(rows[0].keys()))[:300]
+    for r in rows:
+        try:
+            sport = sp.get(str(r.get("sport") or "").lower())
+            home, away = r.get("home_team"), r.get("away_team")
+            raw_t = r.get("commence_time") or r.get("event_time") or r.get("game_time")
+            ko = _dt.fromisoformat(str(raw_t).replace("Z", "+00:00")).timestamp()
+            if (not sport or not home or not away or r.get("outcome") not in (None, "", "pending")
+                    or ko <= _tm.time() or ko > _tm.time() + 36 * 3600):
+                continue
+            bt, line, sel = str(r.get("bet_type") or "").lower(), r.get("line"), r.get("selected_team")
+            if bt == "total" and isinstance(line, (int, float)):
+                m = re.search(r"\b(over|under)\b", str(r.get("pick") or ""), re.I)
+                if not m:
+                    skipped += 1
+                    continue
+                market, pick, ln = "TOTAL", f"{m.group(1).upper()} {float(line):g}", float(line)
+            elif bt in ("spread", "moneyline") and sel in (home, away):
+                if bt == "spread":
+                    if not isinstance(line, (int, float)):
+                        skipped += 1
+                        continue
+                    market, pick, ln = "SPREAD", sel, float(line) if sel == home else -float(line)
+                else:
+                    market, pick, ln = "MONEYLINE", sel, 0
+            else:
+                skipped += 1
+                continue
+            records.append({"source": "sportscommand", "sport": sport, "matchup": f"{away} @ {home}", "home": home,
+                            "away": away, "market": market, "pick": pick, "line": ln,
+                            "expert": "SportsCommand · model", "implied_prob": None})
+        except Exception:
+            continue
+    log(f"  sportscommand: {len(records)} game picks, {len(rows)} fetched (total {total}), {skipped} unparsed; keys={keys}")
+    return records, []
+
+
 def snapshot_bettingpros_props(today: str) -> list:
     """BettingPros recommended-side props (bet_signals probability) from the combined Gist."""
     combined = gist_read("betcouncil_bettingpros_combined.json") or {}
@@ -1013,10 +1077,12 @@ def main() -> int:
         debug_info["steps"].append(f"pickswise: {len(ps_records)} games / {len(ps_props)} props")
         gs_games, gs_props = snapshot_gamescript(today)
         debug_info["steps"].append(f"gamescript: {len(gs_games)} games / {len(gs_props)} props")
+        sc_games, _sc_p = snapshot_sportscommand(today)
+        debug_info["steps"].append(f"sportscommand: {len(sc_games)} games")
         rm_games, rm_props = snapshot_rithmm(today)
         debug_info["steps"].append(f"rithmm: {len(rm_games)} games / {len(rm_props)} props")
         props_records = props_records + rm_props + ps_props + gs_props + ce_props
-        game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + vs_records + ce_records + gs_games + rm_games
+        game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + vs_records + ce_records + gs_games + sc_games + rm_games
     except Exception as e:
         import traceback
         debug_info["error"] = f"{e}\n{traceback.format_exc()}"
