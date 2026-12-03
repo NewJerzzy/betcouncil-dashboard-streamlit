@@ -942,7 +942,7 @@ def snapshot_sportscommand(today: str):
           "basketball_ncaab": "NCAAB", "americanfootball_ncaaf": "NCAAF", "basketball_wnba": "WNBA"}
     rows, off, total = [], 0, None
     try:
-        while off < 5000:
+        while off < 10000:
             d = requests.get("https://sportscommand.ai/api/predictions/live", params={"limit": 500, "offset": off},
                              timeout=30, headers={"accept": "application/json", "user-agent": "Mozilla/5.0"})
             if d.status_code != 200:
