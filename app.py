@@ -11081,6 +11081,10 @@ with tabs[14]:
             "favoredprops": "FavoredProps", "draftedge": "DraftEdge", "dimers": "Dimers",
             "covers": "Covers",
             "dk_most_bet": "DK Most Bet", "bettingpros": "BettingPros",
+            "sportsline": "SportsLine experts", "pickwatch": "PickWatch experts", "fantasylabs": "FantasyLabs",
+            "rithmm": "Rithmm models", "pickswise": "Pickswise experts", "vsin": "VSiN experts",
+            "gamescript": "GameScript (cappers + AI)", "sportscommand": "SportsCommand model",
+            "espn": "ESPN NFL experts", "boxscore": "The Box Score model",
         }
         if not _tpc:
             st.caption("No comparison data yet.")
