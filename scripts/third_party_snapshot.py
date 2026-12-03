@@ -1101,6 +1101,7 @@ def snapshot_espn_experts(today: str):
             if posted > _tm.time() or _tm.time() - posted > 10 * 86400:
                 continue
             soup = BeautifulSoup(art["story"], "html.parser")
+            log(f"  espn_experts: article {aid} '{str(art.get('headline'))[:60]}' h2s={[h.get_text()[:40] for h in soup.find_all('h2')][:8]} events={len(events)}")
             for h2 in soup.find_all("h2"):
                 sel = re.sub(r"\s+", " ", h2.get_text()).strip()
                 if not re.search(r"[+-]\d+(?:\.\d+)?|\b(?:OVER|UNDER)\s+\d", sel, re.I):
