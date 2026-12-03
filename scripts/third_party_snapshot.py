@@ -1133,6 +1133,47 @@ def snapshot_espn_experts(today: str):
     return records, []
 
 
+def snapshot_boxscore(today: str):
+    """The Box Score (public NFL model). Player picks only: explicit market + selection + line from the source,
+    verified-safe stat labels only. Game predictions are not turned into sides (that would be inference)."""
+    from datetime import datetime as _dt, timezone as _tz
+    now = _dt.now(_tz.utc)
+    season = now.year - 1 if now.month < 3 else now.year
+    sep1 = _dt(season, 9, 1, tzinfo=_tz.utc)
+    first_mon = 1 + ((8 - ((sep1.weekday() + 1) % 7)) % 7)
+    first_thu = _dt(season, 9, first_mon + 3, tzinfo=_tz.utc)
+    week = max(1, min(22, int((now - first_thu).total_seconds() // (7 * 86400)) + 1))
+    try:
+        r = requests.get("https://api.the-box-score.com/api/nfl/player-predictions/picks", timeout=30,
+                         params={"season": season, "week": week}, headers={"accept": "application/json", "user-agent": "Mozilla/5.0"})
+        if r.status_code != 200:
+            log(f"  boxscore: HTTP {r.status_code}")
+            return [], []
+        j = r.json()
+        rows = j if isinstance(j, list) else (j.get("data") or j.get("results") or j.get("picks") or [])
+    except Exception as e:
+        log(f"  boxscore: fetch error — {e}")
+        return [], []
+    lab = {"player_reception_yds": "Receiving Yards", "player_receiving_yds": "Receiving Yards", "receiving_yards": "Receiving Yards",
+           "player_rush_yds": "Rushing Yards", "player_rushing_yds": "Rushing Yards", "rushing_yards": "Rushing Yards",
+           "player_pass_yds": "Passing Yards", "player_passing_yds": "Passing Yards", "passing_yards": "Passing Yards"}
+    props, markets = [], {}
+    for x in rows:
+        try:
+            mk = str(x.get("market") or x.get("market_key") or "").lower()
+            markets[mk] = markets.get(mk, 0) + 1
+            side = str(x.get("selection") or x.get("side") or "").upper()
+            player, line = x.get("player") or x.get("player_name"), x.get("line")
+            if mk in lab and side in ("OVER", "UNDER") and player and isinstance(line, (int, float)):
+                props.append({"source": "boxscore", "sport": "NFL", "player": player, "prop_type": lab[mk], "line": float(line),
+                              "side": side, "expert": "The Box Score · model", "implied_prob": None})
+        except Exception:
+            continue
+    props = list({(p["player"], p["prop_type"], p["line"], p["side"]): p for p in props}.values())
+    log(f"  boxscore: {len(props)} prop picks, {len(rows)} fetched (season {season} wk {week}), markets={dict(list(markets.items())[:8])}, keys={sorted(rows[0].keys())[:20] if rows else []}")
+    return [], props
+
+
 def snapshot_bettingpros_props(today: str) -> list:
     """BettingPros recommended-side props (bet_signals probability) from the combined Gist."""
     combined = gist_read("betcouncil_bettingpros_combined.json") or {}
@@ -1219,9 +1260,11 @@ def main() -> int:
         debug_info["steps"].append(f"signalodds: {len(so_games)} games")
         es_games, _es_p = snapshot_espn_experts(today)
         debug_info["steps"].append(f"espn: {len(es_games)} games")
+        _bx_g, bx_props = snapshot_boxscore(today)
+        debug_info["steps"].append(f"boxscore: {len(bx_props)} props")
         rm_games, rm_props = snapshot_rithmm(today)
         debug_info["steps"].append(f"rithmm: {len(rm_games)} games / {len(rm_props)} props")
-        props_records = props_records + rm_props + ps_props + gs_props + ce_props
+        props_records = props_records + rm_props + ps_props + gs_props + bx_props + ce_props
         game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + vs_records + ce_records + gs_games + sc_games + so_games + es_games + rm_games
     except Exception as e:
         import traceback
