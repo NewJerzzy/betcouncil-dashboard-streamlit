@@ -997,6 +997,62 @@ def snapshot_sportscommand(today: str):
     return records, []
 
 
+def snapshot_signalodds(today: str):
+    """SignalOdds public v1 model predictions (unlocked rows only; model-authored, attributed by model name).
+    Only selections that parse with certainty against the event's team names are kept."""
+    import time as _tm
+    from datetime import datetime as _dt
+    sp = {"nba": "NBA", "nfl": "NFL", "nhl": "NHL", "mlb": "MLB", "cbb": "NCAAB", "cfb": "NCAAF", "wnba": "WNBA"}
+    rows = []
+    try:
+        for pg in (1, 2, 3):
+            r = requests.get("https://api.signalodds.com/v1/predictions", params={"date_filter": "upcoming", "limit": 100, "page": pg},
+                             timeout=30, headers={"accept": "application/json", "user-agent": "Mozilla/5.0"})
+            if r.status_code != 200:
+                log(f"  signalodds: HTTP {r.status_code}")
+                break
+            j = r.json()
+            d = j.get("data") if isinstance(j, dict) else j
+            page = (d.get("items") if isinstance(d, dict) else d) or []
+            rows += page
+            if len(page) < 100:
+                break
+    except Exception as e:
+        log(f"  signalodds: fetch error — {e}")
+        return [], []
+    records, locked, skipped, samples = [], 0, 0, []
+    for r in rows:
+        try:
+            if r.get("locked") is True or r.get("is_locked") is True or not (r.get("selection") or r.get("pick")):
+                locked += 1
+                continue
+            ev = r.get("event") or {}
+            lg = ev.get("league") or {}
+            sport = sp.get(str(lg.get("slug") or lg.get("odds_api_key") or "").lower().replace("americanfootball_", "").replace("basketball_", "").replace("icehockey_", "").replace("baseball_", ""))
+            ko = _dt.fromisoformat(str(ev.get("start_time") or ev.get("commence_time") or ev.get("starts_at")).replace("Z", "+00:00")).timestamp()
+            ht, at = ev.get("home_team") or {}, ev.get("away_team") or {}
+            home, away = ht.get("full_name") or ht.get("name"), at.get("full_name") or at.get("name")
+            if not (sport and home and away) or ko <= _tm.time() or ko > _tm.time() + 36 * 3600:
+                continue
+            model = (r.get("model") or {}).get("name") if isinstance(r.get("model"), dict) else r.get("model_name")
+            res = parse_pickswise_selection(r.get("selection") or r.get("pick"), [home], [away])
+            if not res:
+                skipped += 1
+                if len(samples) < 6:
+                    samples.append(str(r.get("selection") or r.get("pick"))[:40])
+                continue
+            market, pick, line = res
+            if market in ("SPREAD", "MONEYLINE"):
+                pick = home if pick == "home" else away
+            records.append({"source": "signalodds", "sport": sport, "matchup": f"{away} @ {home}", "home": home, "away": away,
+                            "market": market, "pick": pick, "line": line,
+                            "expert": f"SignalOdds · {model or 'model'}", "implied_prob": None})
+        except Exception:
+            continue
+    log(f"  signalodds: {len(records)} game picks, {len(rows)} fetched, {locked} locked/empty, {skipped} unparsed e.g. {samples}")
+    return records, []
+
+
 def snapshot_bettingpros_props(today: str) -> list:
     """BettingPros recommended-side props (bet_signals probability) from the combined Gist."""
     combined = gist_read("betcouncil_bettingpros_combined.json") or {}
@@ -1079,10 +1135,12 @@ def main() -> int:
         debug_info["steps"].append(f"gamescript: {len(gs_games)} games / {len(gs_props)} props")
         sc_games, _sc_p = snapshot_sportscommand(today)
         debug_info["steps"].append(f"sportscommand: {len(sc_games)} games")
+        so_games, _so_p = snapshot_signalodds(today)
+        debug_info["steps"].append(f"signalodds: {len(so_games)} games")
         rm_games, rm_props = snapshot_rithmm(today)
         debug_info["steps"].append(f"rithmm: {len(rm_games)} games / {len(rm_props)} props")
         props_records = props_records + rm_props + ps_props + gs_props + ce_props
-        game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + vs_records + ce_records + gs_games + sc_games + rm_games
+        game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + vs_records + ce_records + gs_games + sc_games + so_games + rm_games
     except Exception as e:
         import traceback
         debug_info["error"] = f"{e}\n{traceback.format_exc()}"
