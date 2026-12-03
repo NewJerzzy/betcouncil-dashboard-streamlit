@@ -13556,6 +13556,49 @@ with tabs[2]:
                 "other prediction sources remain available."
             )
 
+    # ── Newer expert / model sources (daily snapshot written by GitHub Actions) ──
+    # Explicit picks only, shown as-is with the expert's name. New sources are
+    # labelled until their graded record clears the validation gate.
+    try:
+        @st.cache_data(ttl=600, show_spinner=False)
+        def _pred_snapshot_games():
+            from fetchers import _gist_raw_read
+            _h = _gist_raw_read("betcouncil_third_party_snapshots.json") or {}
+            _days = sorted(k for k in _h if len(str(k)) == 10 and str(k)[:2] == "20")
+            for _d in reversed(_days[-2:]):
+                _gm = (_h.get(_d, {}) or {}).get("games", [])
+                if _gm:
+                    return _gm
+            return []
+        _pred_new_src = {"sportsline": "SportsLine", "pickwatch": "PickWatch", "vsin": "VSiN",
+                         "gamescript": "GameScript", "sportscommand": "SportsCommand",
+                         "espn": "ESPN", "rithmm": "Rithmm"}
+        _pred_seen = set()
+        for _g in _pred_snapshot_games():
+            _src = _pred_new_src.get(_g.get("source"))
+            if not _src or not _pred_sport_match(_g.get("sport", "")):
+                continue
+            _mk, _pk, _ln = _g.get("market"), str(_g.get("pick", "")), _g.get("line")
+            if _mk == "TOTAL":
+                _txt = _pk
+            elif _mk == "SPREAD" and isinstance(_ln, (int, float)):
+                _pl = _ln if _pk == _g.get("home") else -_ln
+                _txt = f"{_pk} {_pl:+g}"
+            elif _mk == "MONEYLINE":
+                _txt = f"{_pk} ML"
+            else:
+                continue
+            _who = _g.get("expert") or _src
+            _label = _who if _src.lower() in str(_who).lower() else f"{_src} · {_who}"
+            _k = (_g.get("matchup"), _label, _txt)
+            if _k in _pred_seen:
+                continue
+            _pred_seen.add(_k)
+            _pred_gl_items.append({"sport": _g.get("sport", ""), "away": _g.get("away", ""),
+                                   "home": _g.get("home", ""), "source": _label, "text": _txt})
+    except Exception:
+        pass
+
     # ── GROUP game-line items by matchup (fuzzy team-name match across
     # sources' differing formats: abbreviations, full names, partials) ──
     _pred_gl_groups = []
