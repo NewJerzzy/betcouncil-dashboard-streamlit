@@ -1174,6 +1174,80 @@ def snapshot_boxscore(today: str):
     return [], props
 
 
+def snapshot_actionnetwork_experts(today: str):
+    """Action Network public expert picks (human experts; no login). Published, pre-game picks only.
+    Side comes from the pick's own type (ml_/spread_/total_ + home/away/over/under), the line from the play text;
+    anything that does not resolve with certainty is skipped."""
+    import time as _tm
+    from datetime import datetime as _dt
+    try:
+        j = requests.get("https://api.actionnetwork.com/web/v1/users/experts/with_picks", timeout=40,
+                         headers={"accept": "application/json", "user-agent": "Mozilla/5.0"}).json()
+    except Exception as e:
+        log(f"  actionnetwork_experts: fetch error — {e}")
+        return [], []
+    games, props, skipped, samples, n = [], [], 0, [], 0
+    for prof in j.get("profiles", []) or []:
+        author = prof.get("name") or prof.get("username")
+        for pk in prof.get("picks", []) or []:
+            try:
+                if str(pk.get("status") or "").lower() != "published" or not author:
+                    continue
+                n += 1
+                g = pk.get("game") or {}
+                sport = _PS_SPORT.get(str(pk.get("league_name") or "").lower())
+                ko = _dt.fromisoformat(str(pk.get("starts_at") or g.get("start_time")).replace("Z", "+00:00")).timestamp()
+                if not sport or ko <= _tm.time() or ko > _tm.time() + 36 * 3600:
+                    continue
+                play, typ = str(pk.get("play") or "").strip(), str(pk.get("type") or "").lower()
+                teams = {t.get("id"): t for t in (g.get("teams") or [])}
+                ht, at = teams.get(g.get("home_team_id")) or {}, teams.get(g.get("away_team_id")) or {}
+                home, away = ht.get("full_name") or ht.get("display_name"), at.get("full_name") or at.get("display_name")
+                if pk.get("player_id") is not None or "prop" in typ or "player" in typ:
+                    m = re.match(r"^(.+?)\s+(over|under)\s+(\d+(?:\.\d+)?)\s+(.+)$", play, re.I)
+                    lab = _PS_STAT.get(m.group(4).strip().lower()) if m else None
+                    if m and lab:
+                        props.append({"source": "actionnetwork_experts", "sport": sport, "player": m.group(1).strip(),
+                                      "prop_type": lab, "line": float(m.group(3)), "side": m.group(2).upper(),
+                                      "expert": f"Action Network · {author}", "implied_prob": None})
+                    else:
+                        skipped += 1
+                    continue
+                if not (home and away):
+                    skipped += 1
+                    continue
+                num = re.search(r"([+-]?\d+(?:\.\d+)?)\s*$", play)
+                expert = f"Action Network · {author}"
+                if typ.startswith("total_") and typ.endswith(("_over", "_under")):
+                    v = pk.get("value")
+                    if not isinstance(v, (int, float)):
+                        skipped += 1
+                        continue
+                    side = "OVER" if typ.endswith("_over") else "UNDER"
+                    games.append({"source": "actionnetwork_experts", "sport": sport, "matchup": f"{away} @ {home}", "home": home,
+                                  "away": away, "market": "TOTAL", "pick": f"{side} {float(v):g}", "line": float(v),
+                                  "expert": expert, "implied_prob": None})
+                elif typ.startswith("ml_") and typ.endswith(("_home", "_away")):
+                    t = home if typ.endswith("_home") else away
+                    games.append({"source": "actionnetwork_experts", "sport": sport, "matchup": f"{away} @ {home}", "home": home,
+                                  "away": away, "market": "MONEYLINE", "pick": t, "line": 0, "expert": expert, "implied_prob": None})
+                elif typ.startswith("spread_") and typ.endswith(("_home", "_away")) and num:
+                    ln = float(num.group(1))
+                    is_home = typ.endswith("_home")
+                    games.append({"source": "actionnetwork_experts", "sport": sport, "matchup": f"{away} @ {home}", "home": home,
+                                  "away": away, "market": "SPREAD", "pick": home if is_home else away,
+                                  "line": ln if is_home else -ln, "expert": expert, "implied_prob": None})
+                else:
+                    skipped += 1
+                    if len(samples) < 6:
+                        samples.append(f"{typ}:{play[:30]}")
+            except Exception:
+                continue
+    games = list({(x["matchup"], x["market"], x["pick"], x["expert"]): x for x in games}.values())
+    log(f"  actionnetwork_experts: {len(games)} game + {len(props)} prop picks, {n} published, {skipped} unparsed e.g. {samples}")
+    return games, props
+
+
 def snapshot_bettingpros_props(today: str) -> list:
     """BettingPros recommended-side props (bet_signals probability) from the combined Gist."""
     combined = gist_read("betcouncil_bettingpros_combined.json") or {}
@@ -1262,10 +1336,12 @@ def main() -> int:
         debug_info["steps"].append(f"espn: {len(es_games)} games")
         _bx_g, bx_props = snapshot_boxscore(today)
         debug_info["steps"].append(f"boxscore: {len(bx_props)} props")
+        an_games, an_props = snapshot_actionnetwork_experts(today)
+        debug_info["steps"].append(f"actionnetwork_experts: {len(an_games)} games / {len(an_props)} props")
         rm_games, rm_props = snapshot_rithmm(today)
         debug_info["steps"].append(f"rithmm: {len(rm_games)} games / {len(rm_props)} props")
-        props_records = props_records + rm_props + ps_props + gs_props + bx_props + ce_props
-        game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + vs_records + ce_records + gs_games + sc_games + so_games + es_games + rm_games
+        props_records = props_records + rm_props + ps_props + gs_props + bx_props + an_props + ce_props
+        game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + vs_records + ce_records + gs_games + sc_games + so_games + es_games + an_games + rm_games
     except Exception as e:
         import traceback
         debug_info["error"] = f"{e}\n{traceback.format_exc()}"

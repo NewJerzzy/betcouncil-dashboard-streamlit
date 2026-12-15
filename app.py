@@ -11085,6 +11085,7 @@ with tabs[14]:
             "rithmm": "Rithmm models", "pickswise": "Pickswise experts", "vsin": "VSiN experts",
             "gamescript": "GameScript (cappers + AI)", "sportscommand": "SportsCommand model",
             "espn": "ESPN NFL experts", "boxscore": "The Box Score model",
+            "actionnetwork_experts": "Action Network experts",
         }
         if not _tpc:
             st.caption("No comparison data yet.")
@@ -13572,7 +13573,7 @@ with tabs[2]:
             return []
         _pred_new_src = {"sportsline": "SportsLine", "pickwatch": "PickWatch", "vsin": "VSiN",
                          "gamescript": "GameScript", "sportscommand": "SportsCommand",
-                         "espn": "ESPN", "rithmm": "Rithmm"}
+                         "espn": "ESPN", "rithmm": "Rithmm", "actionnetwork_experts": "Action Network"}
         _pred_seen = set()
         for _g in _pred_snapshot_games():
             _src = _pred_new_src.get(_g.get("source"))
