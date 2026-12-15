@@ -1218,12 +1218,15 @@ def snapshot_actionnetwork_experts(today: str):
                     continue
                 num = re.search(r"([+-]?\d+(?:\.\d+)?)\s*$", play)
                 expert = f"Action Network · {author}"
-                if typ.startswith("total_") and typ.endswith(("_over", "_under")):
+                if typ in ("over", "under") or (typ.startswith("total_") and typ.endswith(("_over", "_under"))):
                     v = pk.get("value")
                     if not isinstance(v, (int, float)):
+                        mv = re.search(r"(\d+(?:\.\d+)?)\s*$", play)
+                        v = float(mv.group(1)) if mv else None
+                    if v is None or not re.match(r"^(over|under)\b", play, re.I) and typ not in ("over", "under") and not typ.startswith("total_"):
                         skipped += 1
                         continue
-                    side = "OVER" if typ.endswith("_over") else "UNDER"
+                    side = "OVER" if typ.endswith("over") else "UNDER"
                     games.append({"source": "actionnetwork_experts", "sport": sport, "matchup": f"{away} @ {home}", "home": home,
                                   "away": away, "market": "TOTAL", "pick": f"{side} {float(v):g}", "line": float(v),
                                   "expert": expert, "implied_prob": None})
