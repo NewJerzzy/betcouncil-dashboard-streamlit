@@ -11084,7 +11084,7 @@ with tabs[14]:
             "sportsline": "SportsLine experts", "pickwatch": "PickWatch experts", "fantasylabs": "FantasyLabs",
             "rithmm": "Rithmm models", "pickswise": "Pickswise experts", "vsin": "VSiN experts",
             "gamescript": "GameScript (cappers + AI)", "sportscommand": "SportsCommand model",
-            "espn": "ESPN NFL experts", "boxscore": "The Box Score model",
+            "espn": "ESPN NFL experts", "boxscore": "The Box Score model", "propscope": "PropScope model",
             "actionnetwork_experts": "Action Network experts",
         }
         if not _tpc:

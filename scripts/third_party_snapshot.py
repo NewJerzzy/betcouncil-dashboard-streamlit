@@ -1251,6 +1251,64 @@ def snapshot_actionnetwork_experts(today: str):
     return games, props
 
 
+def snapshot_propscope(today: str):
+    """PropScope model leans (NBA/NFL player props), read from the rendered public page in headless Chromium.
+    Model-attributed ('PropScope · model'), unproven until the gate says otherwise; verified-safe stat labels only."""
+    import time as _tm
+    from datetime import datetime as _dt
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception:
+        log("  propscope: playwright missing")
+        return [], []
+    js = """(() => {
+      const D = window.PG.data, M = window.PG.model, R = window.PG_REAL;
+      const num = v => typeof v === 'number' && Number.isFinite(v) ? v : null;
+      const tips = {};
+      for (const sport of ['nba','nfl']) for (const f of ((R[sport] && R[sport].fixtures) || [])) tips[sport + '-g' + f.g] = f.tip || null;
+      const out = [];
+      for (const prop of D.allProps || []) {
+        if (!prop.real) continue;
+        const player = D.playerById[prop.playerId], fx = D.fixtureById[prop.fixtureId];
+        if (!player || !fx) continue;
+        let proj = null; try { proj = M.projectProp(prop); } catch (e) { proj = null; }
+        if (!proj || (proj.lean !== 'over' && proj.lean !== 'under')) continue;
+        out.push({sport: prop.sport, stat: prop.stat, player: player.name, line: num(prop.line), lean: proj.lean,
+                  pOver: num(proj.pOver), start: tips[prop.fixtureId] || null});
+      }
+      return out;
+    })()"""
+    lab = {"bk_pts": "Points", "bk_reb": "Rebounds", "bk_ast": "Assists", "bk_3pm": "3-Pointers Made",
+           "fb_pyds": "Passing Yards", "fb_ryds": "Rushing Yards", "fb_recyds": "Receiving Yards"}
+    rows = []
+    try:
+        with sync_playwright() as pw:
+            br = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+            pg = br.new_context().new_page()
+            pg.goto("https://propscopeapp.com/props.html", wait_until="domcontentloaded", timeout=45000)
+            pg.wait_for_function("window.PG && window.PG.data && window.PG.model && window.PG_REAL", timeout=30000)
+            rows = pg.evaluate(js) or []
+            br.close()
+    except Exception as e:
+        log(f"  propscope: browser error — {str(e)[:160]}")
+        return [], []
+    props, skipped = [], 0
+    for r in rows:
+        try:
+            ko = _dt.fromisoformat(str(r.get("start")).replace("Z", "+00:00")).timestamp() if r.get("start") else None
+            L = lab.get(r.get("stat"))
+            if not (L and ko and isinstance(r.get("line"), (int, float)) and _tm.time() < ko < _tm.time() + 36 * 3600):
+                skipped += 1
+                continue
+            props.append({"source": "propscope", "sport": str(r["sport"]).upper(), "player": r["player"], "prop_type": L,
+                          "line": float(r["line"]), "side": r["lean"].upper(), "expert": "PropScope · model", "implied_prob": None})
+        except Exception:
+            continue
+    props = list({(p["player"], p["prop_type"], p["line"], p["side"]): p for p in props}.values())
+    log(f"  propscope: {len(props)} prop leans, {len(rows)} with a lean, {skipped} filtered")
+    return [], props
+
+
 def snapshot_bettingpros_props(today: str) -> list:
     """BettingPros recommended-side props (bet_signals probability) from the combined Gist."""
     combined = gist_read("betcouncil_bettingpros_combined.json") or {}
@@ -1341,9 +1399,11 @@ def main() -> int:
         debug_info["steps"].append(f"boxscore: {len(bx_props)} props")
         an_games, an_props = snapshot_actionnetwork_experts(today)
         debug_info["steps"].append(f"actionnetwork_experts: {len(an_games)} games / {len(an_props)} props")
+        _ps_g, psc_props = snapshot_propscope(today)
+        debug_info["steps"].append(f"propscope: {len(psc_props)} props")
         rm_games, rm_props = snapshot_rithmm(today)
         debug_info["steps"].append(f"rithmm: {len(rm_games)} games / {len(rm_props)} props")
-        props_records = props_records + rm_props + ps_props + gs_props + bx_props + an_props + ce_props
+        props_records = props_records + rm_props + ps_props + gs_props + bx_props + an_props + psc_props + ce_props
         game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + vs_records + ce_records + gs_games + sc_games + so_games + es_games + an_games + rm_games
     except Exception as e:
         import traceback

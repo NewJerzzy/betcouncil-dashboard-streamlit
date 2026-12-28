@@ -17,6 +17,9 @@ jobs:
           python-version: "3.11"
       - name: Install dependencies
         run: pip install -r requirements.txt
+      - name: Install headless browser (PropScope)
+        continue-on-error: true
+        run: pip install playwright && playwright install --with-deps chromium
       - name: Write placeholder secrets for headless import
         run: |
           mkdir -p .streamlit
