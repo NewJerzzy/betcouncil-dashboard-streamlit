@@ -14043,6 +14043,42 @@ with tabs[2]:
         except Exception:
             pass
 
+    # ── Newer expert / model prop picks (daily snapshot written by GitHub Actions) ──
+    try:
+        @st.cache_data(ttl=600, show_spinner=False)
+        def _pred_snapshot_props():
+            from fetchers import _gist_raw_read
+            _h = _gist_raw_read("betcouncil_third_party_snapshots.json") or {}
+            _days = sorted(k for k in _h if len(str(k)) == 10 and str(k)[:2] == "20")
+            for _d in reversed(_days[-2:]):
+                _pr = (_h.get(_d, {}) or {}).get("props", [])
+                if _pr:
+                    return _pr
+            return []
+        _pred_prop_src = {"gamescript": "GameScript", "rithmm": "Rithmm", "pickswise": "Pickswise",
+                          "propscope": "PropScope", "boxscore": "The Box Score",
+                          "actionnetwork_experts": "Action Network", "sportsline": "SportsLine",
+                          "pickwatch": "PickWatch", "vsin": "VSiN", "covers_experts": "Covers"}
+        _pred_pseen = set()
+        for _pr in _pred_snapshot_props():
+            _nm = _pred_prop_src.get(_pr.get("source"))
+            if not _nm or not _pred_sport_match(_pr.get("sport", "")):
+                continue
+            _who = _pr.get("expert") or _nm
+            _label = _who if _nm.lower() in str(_who).lower() else f"{_nm} · {_who}"
+            _side = str(_pr.get("side", "")).capitalize()
+            _k = (normalize_name(_pr.get("player", "")), _pr.get("prop_type"), _pr.get("line"), _side, _label)
+            if not _k[0] or _k in _pred_pseen:
+                continue
+            _pred_pseen.add(_k)
+            _pred_pp_items.append({
+                "sport": _pr.get("sport", ""), "player": _pr.get("player", ""), "line": _pr.get("line", ""),
+                "prop": _pr.get("prop_type", ""), "pick": _side, "source": _label, "note": "",
+                "image": "", "team": "", "position": ""
+            })
+    except Exception:
+        pass
+
     # ── GROUP by player -- keep the first real headshot/team/position seen
     # (only BettingPros provides these) so the card has something to show
     # even though most sources don't carry player metadata. ──────────────
