@@ -11084,7 +11084,7 @@ with tabs[14]:
             "sportsline": "SportsLine experts", "pickwatch": "PickWatch experts", "fantasylabs": "FantasyLabs",
             "rithmm": "Rithmm models", "pickswise": "Pickswise experts", "vsin": "VSiN experts",
             "gamescript": "GameScript (cappers + AI)", "sportscommand": "SportsCommand model",
-            "espn": "ESPN NFL experts", "boxscore": "The Box Score model", "propscope": "PropScope model",
+            "espn": "ESPN NFL experts", "boxscore": "The Box Score model", "propscope": "PropScope model", "potd": "POTD.lol cappers",
             "actionnetwork_experts": "Action Network experts",
         }
         if not _tpc:
@@ -13573,7 +13573,7 @@ with tabs[2]:
             return []
         _pred_new_src = {"sportsline": "SportsLine", "pickwatch": "PickWatch", "vsin": "VSiN",
                          "gamescript": "GameScript", "sportscommand": "SportsCommand",
-                         "espn": "ESPN", "rithmm": "Rithmm", "actionnetwork_experts": "Action Network"}
+                         "espn": "ESPN", "rithmm": "Rithmm", "actionnetwork_experts": "Action Network", "potd": "POTD"}
         _pred_seen = set()
         for _g in _pred_snapshot_games():
             _src = _pred_new_src.get(_g.get("source"))
@@ -14058,7 +14058,7 @@ with tabs[2]:
         _pred_prop_src = {"gamescript": "GameScript", "rithmm": "Rithmm", "pickswise": "Pickswise",
                           "propscope": "PropScope", "boxscore": "The Box Score",
                           "actionnetwork_experts": "Action Network", "sportsline": "SportsLine",
-                          "pickwatch": "PickWatch", "vsin": "VSiN", "covers_experts": "Covers"}
+                          "pickwatch": "PickWatch", "vsin": "VSiN", "covers_experts": "Covers", "potd": "POTD"}
         _pred_pseen = set()
         for _pr in _pred_snapshot_props():
             _nm = _pred_prop_src.get(_pr.get("source"))

@@ -1309,6 +1309,150 @@ def snapshot_propscope(today: str):
     return [], props
 
 
+def snapshot_potd(today: str):
+    """POTD.lol top cappers (human; 100+ tracked picks, >= +3% ROI, US leagues; Pickswise/SportsCapping excluded
+    because they are collected directly). Read from the public page in headless Chromium; if the site serves a
+    challenge instead of data, this returns nothing. Picks are tied to exactly one ESPN game by team nickname."""
+    import time as _tm
+    from datetime import datetime as _dt
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception:
+        log("  potd: playwright missing")
+        return [], []
+    holder = {"rows": None, "counts": None}
+    try:
+        with sync_playwright() as pw:
+            br = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+            ctx = br.new_context(user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0 Safari/537.36")
+            pg = ctx.new_page()
+            def on_resp(res):
+                try:
+                    if res.status != 200:
+                        return
+                    u = res.url
+                    if u.endswith("/api/data/today"):
+                        j = res.json()
+                        if isinstance(j, list):
+                            holder["rows"] = j
+                    elif u.endswith("/api/handicappers/approved-counts"):
+                        j = res.json()
+                        if isinstance(j, dict):
+                            holder["counts"] = j
+                except Exception:
+                    pass
+            pg.on("response", on_resp)
+            pg.goto("https://www.potd.lol/today", wait_until="domcontentloaded", timeout=45000)
+            for _ in range(80):
+                if holder["rows"] is not None and holder["counts"] is not None:
+                    break
+                pg.wait_for_timeout(300)
+            title = pg.title()
+            br.close()
+    except Exception as e:
+        log(f"  potd: browser error — {str(e)[:160]}")
+        return [], []
+    rows, counts = holder["rows"], holder["counts"] or {}
+    if rows is None:
+        log(f"  potd: no data feed received (page title: {title[:60]!r})")
+        return [], []
+    esp = {"NFL": "football/nfl", "NBA": "basketball/nba", "NHL": "hockey/nhl", "MLB": "baseball/mlb", "WNBA": "basketball/wnba",
+           "NCAAF": "football/college-football&groups=80", "NCAAB": "basketball/mens-college-basketball&groups=50"}
+    us = set(esp)
+    cand = []
+    for r in rows:
+        try:
+            if r.get("deletedBy") or r.get("stashedBy") or r.get("replacedById"):
+                continue
+            lg = str(r.get("leagueName") or "").strip().upper()
+            src = re.sub(r"[^a-z0-9]", "", str(r.get("sourceName") or "").lower())
+            if lg not in us or src in ("pickswise", "sportscapping"):
+                continue
+            n = float(counts.get(str(r.get("userId")), 0) or 0)
+            roi, uw = float(r.get("snapRoi")), float(r.get("snapUnitsWon"))
+            ko = _dt.fromisoformat(str(r.get("matchKickoff")).replace("Z", "+00:00")).timestamp()
+            if n < 100 or roi < 3 or uw <= 0 or ko <= _tm.time() or ko > _tm.time() + 36 * 3600:
+                continue
+            cand.append((r, lg, ko))
+        except Exception:
+            continue
+    games = {}
+    for lg in {c[1] for c in cand}:
+        for off in range(0, 3):
+            day = (datetime.now(timezone.utc) + timedelta(days=off)).strftime("%Y%m%d")
+            try:
+                d = requests.get(f"https://site.api.espn.com/apis/site/v2/sports/{esp[lg].split('&')[0]}/scoreboard?dates={day}&limit=500" +
+                                 ("&" + esp[lg].split("&", 1)[1] if "&" in esp[lg] else ""), timeout=30).json()
+            except Exception:
+                continue
+            for ev in d.get("events", []):
+                try:
+                    cs = ev["competitions"][0]["competitors"]
+                    h = next(c["team"] for c in cs if c["homeAway"] == "home")
+                    a = next(c["team"] for c in cs if c["homeAway"] == "away")
+                    games[(lg, ev["id"])] = {"ko": _dt.fromisoformat(ev["date"].replace("Z", "+00:00")).timestamp(), "home": h, "away": a}
+                except Exception:
+                    continue
+    def names(t):
+        return {re.sub(r"[^a-z0-9]", "", str(x).lower()) for x in (t.get("displayName"), t.get("shortDisplayName"), t.get("name"), t.get("location")) if x}
+    def nk(x):
+        return re.sub(r"[^a-z0-9]", "", str(x or "").lower())
+    statmap = {"pts": "Points", "points": "Points", "reb": "Rebounds", "rebounds": "Rebounds", "ast": "Assists", "assists": "Assists",
+               "3pm": "3-Pointers Made", "threes": "3-Pointers Made", "passing yds": "Passing Yards", "pass yds": "Passing Yards",
+               "passing yards": "Passing Yards", "rushing yds": "Rushing Yards", "rush yds": "Rushing Yards", "rushing yards": "Rushing Yards",
+               "receiving yds": "Receiving Yards", "rec yds": "Receiving Yards", "receiving yards": "Receiving Yards",
+               "sog": "Shots on Goal", "shots on goal": "Shots on Goal"}
+    records, props, skipped = [], [], 0
+    for r, lg, ko in cand:
+        try:
+            ha, aa = nk(r.get("matchAwayNickname")), nk(r.get("matchHomeNickname"))
+            found = [g for (l, _i), g in games.items() if l == lg and abs(g["ko"] - ko) <= 12 * 3600 and
+                     ((ha in names(g["away"]) and aa in names(g["home"])) or (ha in names(g["home"]) and aa in names(g["away"])))]
+            if len(found) != 1:
+                skipped += 1
+                continue
+            g = found[0]
+            home, away = g["home"]["displayName"], g["away"]["displayName"]
+            who = str(r.get("displayName") or r.get("username") or "capper")
+            expert = f"POTD · {who}"
+            text = str(r.get("pickProp") or "").strip()
+            if re.search(r"\)\s*\+\s*", text):
+                skipped += 1
+                continue
+            m = re.match(r"^.+?\s+vs\s+.+?\s+([ou])(\d+(?:\.\d+)?)\s*(?:points|pts|tg|goals|runs)?$", text, re.I)
+            if m:
+                v = float(m.group(2))
+                records.append({"source": "potd", "sport": lg, "matchup": f"{away} @ {home}", "home": home, "away": away, "market": "TOTAL",
+                                "pick": f"{'OVER' if m.group(1).lower() == 'o' else 'UNDER'} {v:g}", "line": v, "expert": expert, "implied_prob": None})
+                continue
+            m = re.match(r"^(.+?)\s+ML(?:\s*\(vs\s+[^)]+\))?$", text, re.I)
+            if m:
+                side = "home" if nk(m.group(1)) in names(g["home"]) else "away" if nk(m.group(1)) in names(g["away"]) else None
+                if side:
+                    records.append({"source": "potd", "sport": lg, "matchup": f"{away} @ {home}", "home": home, "away": away, "market": "MONEYLINE",
+                                    "pick": home if side == "home" else away, "line": 0, "expert": expert, "implied_prob": None})
+                    continue
+            m = re.match(r"^(.+?)\s+([+-]\d+(?:\.\d+)?)(?:\s*\(vs\s+[^)]+\))?$", text, re.I)
+            if m and abs(float(m.group(2))) < 100:
+                side = "home" if nk(m.group(1)) in names(g["home"]) else "away" if nk(m.group(1)) in names(g["away"]) else None
+                if side:
+                    ln = float(m.group(2))
+                    records.append({"source": "potd", "sport": lg, "matchup": f"{away} @ {home}", "home": home, "away": away, "market": "SPREAD",
+                                    "pick": home if side == "home" else away, "line": ln if side == "home" else -ln, "expert": expert, "implied_prob": None})
+                    continue
+            m = re.match(r"^(.+?)\s+([ou])(\d+(?:\.\d+)?)\s+(.+?)(?:\s*\([^)]+\))?$", text, re.I)
+            if m and statmap.get(m.group(4).strip().lower()):
+                props.append({"source": "potd", "sport": lg, "player": m.group(1).strip(), "prop_type": statmap[m.group(4).strip().lower()],
+                              "line": float(m.group(3)), "side": "OVER" if m.group(2).lower() == "o" else "UNDER", "expert": expert, "implied_prob": None})
+                continue
+            skipped += 1
+        except Exception:
+            continue
+    records = list({(x["matchup"], x["market"], x["pick"], x["expert"]): x for x in records}.values())
+    log(f"  potd: {len(records)} game + {len(props)} prop picks from {len(cand)} qualifying rows of {len(rows)}, {skipped} unparsed/unaligned")
+    return records, props
+
+
 def snapshot_bettingpros_props(today: str) -> list:
     """BettingPros recommended-side props (bet_signals probability) from the combined Gist."""
     combined = gist_read("betcouncil_bettingpros_combined.json") or {}
@@ -1401,10 +1545,12 @@ def main() -> int:
         debug_info["steps"].append(f"actionnetwork_experts: {len(an_games)} games / {len(an_props)} props")
         _ps_g, psc_props = snapshot_propscope(today)
         debug_info["steps"].append(f"propscope: {len(psc_props)} props")
+        po_games, po_props = snapshot_potd(today)
+        debug_info["steps"].append(f"potd: {len(po_games)} games / {len(po_props)} props")
         rm_games, rm_props = snapshot_rithmm(today)
         debug_info["steps"].append(f"rithmm: {len(rm_games)} games / {len(rm_props)} props")
-        props_records = props_records + rm_props + ps_props + gs_props + bx_props + an_props + psc_props + ce_props
-        game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + vs_records + ce_records + gs_games + sc_games + so_games + es_games + an_games + rm_games
+        props_records = props_records + rm_props + ps_props + gs_props + bx_props + an_props + psc_props + po_props + ce_props
+        game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + vs_records + ce_records + gs_games + sc_games + so_games + es_games + an_games + po_games + rm_games
     except Exception as e:
         import traceback
         debug_info["error"] = f"{e}\n{traceback.format_exc()}"
