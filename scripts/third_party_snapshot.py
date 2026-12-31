@@ -1360,6 +1360,7 @@ def snapshot_potd(today: str):
            "NCAAF": "football/college-football&groups=80", "NCAAB": "basketball/mens-college-basketball&groups=50"}
     us = set(esp)
     cand = []
+    _why = {}
     for r in rows:
         try:
             if r.get("deletedBy") or r.get("stashedBy") or r.get("replacedById"):
@@ -1371,11 +1372,15 @@ def snapshot_potd(today: str):
             n = float(counts.get(str(r.get("userId")), 0) or 0)
             roi, uw = float(r.get("snapRoi")), float(r.get("snapUnitsWon"))
             ko = _dt.fromisoformat(str(r.get("matchKickoff")).replace("Z", "+00:00")).timestamp()
-            if n < 100 or roi < 3 or uw <= 0 or ko <= _tm.time() or ko > _tm.time() + 36 * 3600:
+            _bad = "picks<100" if n < 100 else "roi<3" if roi < 3 else "units<=0" if uw <= 0 else "started" if ko <= _tm.time() else "far" if ko > _tm.time() + 36 * 3600 else None
+            if _bad:
+                _why[_bad] = _why.get(_bad, 0) + 1
                 continue
             cand.append((r, lg, ko))
-        except Exception:
+        except Exception as _e:
+            _why["err:" + type(_e).__name__] = _why.get("err:" + type(_e).__name__, 0) + 1
             continue
+    log(f"  potd: counts={len(counts)} users, rejected={_why}, sample={ {k: rows[0].get(k) for k in ('leagueName','sourceName','snapRoi','snapUnitsWon','matchKickoff','userId')} if rows else None}")
     games = {}
     for lg in {c[1] for c in cand}:
         for off in range(0, 3):
