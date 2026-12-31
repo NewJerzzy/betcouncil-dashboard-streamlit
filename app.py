@@ -13573,7 +13573,7 @@ with tabs[2]:
             return []
         _pred_new_src = {"sportsline": "SportsLine", "pickwatch": "PickWatch", "vsin": "VSiN",
                          "gamescript": "GameScript", "sportscommand": "SportsCommand",
-                         "espn": "ESPN", "rithmm": "Rithmm", "actionnetwork_experts": "Action Network", "potd": "POTD", "threads_cappers": "Threads"}
+                         "espn": "ESPN", "pickswise": "Pickswise", "rithmm": "Rithmm", "actionnetwork_experts": "Action Network", "potd": "POTD", "threads_cappers": "Threads"}
         _pred_seen = set()
         for _g in _pred_snapshot_games():
             _src = _pred_new_src.get(_g.get("source"))
