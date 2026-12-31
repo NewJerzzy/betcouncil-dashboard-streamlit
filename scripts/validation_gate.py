@@ -80,7 +80,7 @@ def main():
     for src, st in cal.items():
         pairs = st.get("pairs") or []
         flags = st.get("actual_hit_flags") or []
-        if not pairs and flags and src in ("sportsline", "fantasylabs", "bettinginsider", "pickwatch", "pickswise", "vsin", "gamescript", "sportscommand", "signalodds", "espn", "actionnetwork_experts", "boxscore", "propscope", "potd", "threads_cappers", "covers_experts"):
+        if not pairs and flags and src in ("sportsline", "fantasylabs", "bettinginsider", "pickwatch", "pickswise", "vsin", "gamescript", "sportscommand", "signalodds", "espn", "actionnetwork_experts", "boxscore", "propscope", "potd", "threads_cappers", "bobbysbets", "covers_experts"):
             out[f"source:{src}"] = evaluate_flat(flags)
             continue
         res = evaluate(pairs) if pairs else {"status": "INSUFFICIENT", "n": 0, "need": MIN_N,

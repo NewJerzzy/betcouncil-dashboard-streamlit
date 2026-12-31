@@ -1693,6 +1693,41 @@ def snapshot_threads_cappers(today: str):
     return records, props
 
 
+def snapshot_bobbysbets(today: str):
+    """Bobby's Bets curated picks (public JSON, no login): player props with hit-rate context. One source
+    ('bobbysbets'); only stat labels the grader resolves correctly are kept, the rest are counted and skipped."""
+    props, unmapped = [], {}
+    extra = {"pts": "Points", "reb": "Rebounds", "ast": "Assists", "stl": "Steals", "blk": "Blocks", "threes": "3-Pointers Made",
+             "3pm": "3-Pointers Made", "pass yds": "Passing Yards", "rush yds": "Rushing Yards", "rec yds": "Receiving Yards",
+             "sog": "Shots on Goal"}
+    for sp in ("nba", "wnba", "nfl", "nhl"):
+        try:
+            r = requests.get(f"https://app.bobbysbets.com/api/{sp}/picks", timeout=30,
+                             headers={"user-agent": "Mozilla/5.0", "accept": "application/json"})
+            if r.status_code != 200:
+                continue
+            picks = r.json().get("picks", [])
+        except Exception as e:
+            log(f"  bobbysbets {sp}: error — {str(e)[:80]}")
+            continue
+        for pk in picks:
+            try:
+                raw = str(pk.get("stat_category") or "").strip().lower().replace("_", " ")
+                lab = _PS_STAT.get(raw) or extra.get(raw)
+                side = str(pk.get("label") or "").strip().upper()
+                line = float(pk.get("line"))
+                player = str(pk.get("player_name") or "").strip()
+                if not lab or side not in ("OVER", "UNDER") or not player:
+                    unmapped[raw or "?"] = unmapped.get(raw or "?", 0) + 1
+                    continue
+                props.append({"source": "bobbysbets", "sport": sp.upper(), "player": player, "prop_type": lab, "line": line,
+                              "side": side, "expert": "Bobby's Bets", "implied_prob": None})
+            except Exception:
+                continue
+    log(f"  bobbysbets: {len(props)} prop picks; unmapped stats={dict(list(unmapped.items())[:8])}")
+    return [], props
+
+
 def snapshot_bettingpros_props(today: str) -> list:
     """BettingPros recommended-side props (bet_signals probability) from the combined Gist."""
     combined = gist_read("betcouncil_bettingpros_combined.json") or {}
@@ -1789,9 +1824,11 @@ def main() -> int:
         debug_info["steps"].append(f"potd: {len(po_games)} games / {len(po_props)} props")
         tc_games, tc_props = snapshot_threads_cappers(today)
         debug_info["steps"].append(f"threads_cappers: {len(tc_games)} games / {len(tc_props)} props")
+        _bb_g, bb_props = snapshot_bobbysbets(today)
+        debug_info["steps"].append(f"bobbysbets: {len(bb_props)} props")
         rm_games, rm_props = snapshot_rithmm(today)
         debug_info["steps"].append(f"rithmm: {len(rm_games)} games / {len(rm_props)} props")
-        props_records = props_records + rm_props + ps_props + gs_props + bx_props + an_props + psc_props + po_props + tc_props + ce_props
+        props_records = props_records + rm_props + ps_props + gs_props + bx_props + an_props + psc_props + po_props + tc_props + bb_props + ce_props
         game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + vs_records + ce_records + gs_games + sc_games + so_games + es_games + an_games + po_games + tc_games + rm_games
     except Exception as e:
         import traceback

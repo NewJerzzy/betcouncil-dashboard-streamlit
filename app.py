@@ -11084,7 +11084,7 @@ with tabs[14]:
             "sportsline": "SportsLine experts", "pickwatch": "PickWatch experts", "fantasylabs": "FantasyLabs",
             "rithmm": "Rithmm models", "pickswise": "Pickswise experts", "vsin": "VSiN experts",
             "gamescript": "GameScript (cappers + AI)", "sportscommand": "SportsCommand model",
-            "espn": "ESPN NFL experts", "boxscore": "The Box Score model", "propscope": "PropScope model", "potd": "POTD.lol cappers", "threads_cappers": "Threads cappers",
+            "espn": "ESPN NFL experts", "boxscore": "The Box Score model", "propscope": "PropScope model", "potd": "POTD.lol cappers", "threads_cappers": "Threads cappers", "bobbysbets": "Bobby's Bets",
             "actionnetwork_experts": "Action Network experts",
         }
         if not _tpc:
@@ -14055,7 +14055,7 @@ with tabs[2]:
                 if _pr:
                     return _pr
             return []
-        _pred_prop_src = {"gamescript": "GameScript", "rithmm": "Rithmm", "pickswise": "Pickswise",
+        _pred_prop_src = {"bobbysbets": "Bobby's Bets", "gamescript": "GameScript", "rithmm": "Rithmm", "pickswise": "Pickswise",
                           "propscope": "PropScope", "boxscore": "The Box Score",
                           "actionnetwork_experts": "Action Network", "sportsline": "SportsLine",
                           "pickwatch": "PickWatch", "vsin": "VSiN", "covers_experts": "Covers", "potd": "POTD", "threads_cappers": "Threads"}
