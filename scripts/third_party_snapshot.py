@@ -1453,6 +1453,237 @@ def snapshot_potd(today: str):
     return records, props
 
 
+_TC_HANDLES = ("bookie___bandit", "bettingwithape", "ostrinetwinspicks69", "circlethewinning", "sniperskylocks")
+_TC_ESPN = {"NFL": "football/nfl", "NBA": "basketball/nba", "NHL": "hockey/nhl", "MLB": "baseball/mlb", "WNBA": "basketball/wnba",
+            "NCAAF": "football/college-football&groups=80", "NCAAB": "basketball/mens-college-basketball&groups=50"}
+# Only stats the grader resolves correctly; props limited to NFL / NBA.
+_TC_PROPS = [(r"^pass(?:ing)?(?: yards| yds)?$", "Passing Yards", ("NFL",)), (r"^rush(?:ing)?(?: yards| yds)$", "Rushing Yards", ("NFL",)),
+             (r"^rec(?:eiving)? (?:yards|yds)$", "Receiving Yards", ("NFL",)), (r"^(?:points|pts)$", "Points", ("NBA",)),
+             (r"^(?:rebounds|reb)$", "Rebounds", ("NBA",)), (r"^(?:assists|ast)$", "Assists", ("NBA",))]
+_TC_SKIP = re.compile(r"[✅❌]|\bresults?\b|\brecord\b|\bcashed\b|\bupdate\b|\brecap\b|hit rate|touchdown!|\bpaid\b|first (?:td|touchdown)", re.I)
+
+
+def _tc_norm(x):
+    return re.sub(r"\s+(?:jr|sr|ii|iii|iv)$", "", re.sub(r"[^a-z0-9 ]", "", str(x).lower())).strip()
+
+
+def _tc_team_is(names, wanted):
+    w = _tc_norm(wanted)
+    return any(_tc_norm(n) == w or _tc_norm(n) == w + "s" for n in names)
+
+
+def _tc_parse_line(inp):
+    """One post line -> leg dict, or None. Mirrors the reference collector's grammar; unknown formats are skipped."""
+    line = re.sub(r"[^A-Za-z0-9).]+$", "", re.sub(r"^[^A-Za-z0-9]+", "", inp)).strip()
+    tag = None
+    m = re.search(r"\((NFL|NBA|NHL|NCAAF|NCAAB)\)$", line, re.I)
+    if m:
+        tag = m.group(1).upper()
+        line = re.sub(r"\s*\([^)]*\)$", "", line)
+    m = re.search(r"\s*\(?([+-]\d{3,4})\)?$", line)
+    if m:
+        line = line[:m.start()].strip()
+    base = {"tag": tag}
+    m = re.match(r"^(.+?)/(.+?) (over|under) (\d+(?:\.\d+)?)(?: pts| points| goals)?$", line, re.I)
+    if m:
+        return {**base, "type": "total", "teams": (m.group(1), m.group(2)), "side": m.group(3).upper(), "line": float(m.group(4))}
+    def prop(player, side, value, market):
+        for pat, lab, sps in _TC_PROPS:
+            if re.match(pat, market.strip(), re.I):
+                return {**base, "type": "prop", "player": player, "side": side, "line": value, "market": lab, "sports": sps}
+        return None
+    m = re.match(r"^(.+?) (\d+)\+ (.+)$", line)
+    if m:
+        return prop(m.group(1), "OVER", int(m.group(2)) - 0.5, m.group(3))
+    m = re.match(r"^(.+?) (over|under|o|u) ?(\d+(?:\.\d+)?) (.+)$", line, re.I)
+    if m:
+        return prop(m.group(1), "OVER" if m.group(2)[0].lower() == "o" else "UNDER", float(m.group(3)), m.group(4))
+    m = re.match(r"^(.+?) ML$", line, re.I)
+    if m:
+        return {**base, "type": "moneyline", "team": m.group(1)}
+    m = re.match(r"^(.+?) ([+-]\d{1,2}(?:\.\d+)?)$", line)
+    if m and abs(float(m.group(2))) < 40:
+        return {**base, "type": "spread", "team": m.group(1), "line": float(m.group(2))}
+    return None
+
+
+def _tc_header_sport(text):
+    pats = [("NFL", r"\bNFL\b|\bMNF\b|\bSNF\b|\bTD\b|TOUCHDOWN"), ("NBA", r"\bNBA\b"), ("NHL", r"\bNHL\b"),
+            ("NCAAF", r"\bNCAAF\b|\bCFB\b"), ("NCAAB", r"\bNCAAB\b|\bCBB\b")]
+    f = [n for n, pt in pats if re.search(pt, text, re.I)]
+    return f[0] if len(f) == 1 else None
+
+
+def snapshot_threads_cappers(today: str):
+    """Owner-selected Threads cappers (e.g. @bookie___bandit), read from ThreadLook's public mirror.
+    A line is kept only when it ties to exactly one upcoming ESPN game (and, for props, one rostered player) and the
+    post's date window matches the game day. Results/recaps and anything ambiguous are skipped, never guessed."""
+    import time as _tm
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo
+    now = _tm.time()
+    H = {"user-agent": "Mozilla/5.0"}
+    def dec(t):
+        return (t.replace("&#x27;", "'").replace("&#39;", "'").replace("&quot;", '"').replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&"))
+    posts, failed = [], []
+    for h in _TC_HANDLES:
+        try:
+            r = requests.get(f"https://threadlook.com/profile/{h}", headers=H, timeout=30)
+            if r.status_code != 200:
+                raise RuntimeError(f"HTTP {r.status_code}")
+            got = 0
+            for block in r.text.split("data-post-item")[1:]:
+                tm = re.search(r"whitespace-pre-line[^>]*>([\s\S]*?)</p>", block)
+                dm = re.search(r"ml-auto[^>]*>\s*([A-Z][a-z]{2} \d{1,2}, \d{4})", block)
+                pm = re.search(r"/post/(\d+)", block)
+                if not (tm and dm and pm):
+                    continue
+                try:
+                    d = _dt.strptime(dm.group(1), "%b %d, %Y").date()
+                except Exception:
+                    continue
+                text = dec(re.sub(r"<[^>]+>", "", tm.group(1)))
+                got += 1
+                if (datetime.now(timezone.utc).date() - d).days <= 7 and not _TC_SKIP.search(text):
+                    posts.append({"handle": h, "date": d, "text": text})
+            if not got:
+                raise RuntimeError("no posts")
+        except Exception as e:
+            failed.append(f"@{h}: {str(e)[:40]}")
+    legs_total = sum(1 for p in posts for ln in p["text"].split("\n") if _tc_parse_line(ln))
+    if not legs_total:
+        log(f"  threads_cappers: 0 gradable lines in {len(posts)} recent posts; failed={failed}")
+        return [], []
+    sports = set()
+    unnamed = False
+    for p in posts:
+        hs = _tc_header_sport(p["text"])
+        for ln in p["text"].split("\n"):
+            lg = _tc_parse_line(ln)
+            if lg:
+                sp = lg["tag"] or hs
+                if sp:
+                    sports.add(sp)
+                else:
+                    unnamed = True
+    if unnamed:
+        sports |= {"NFL", "NBA", "NHL"}
+    games = []
+    for sp in sports:
+        base, _, grp = _TC_ESPN[sp].partition("&")
+        for off in range(-1, 7):
+            day = (datetime.now(timezone.utc) + timedelta(days=off)).strftime("%Y%m%d")
+            try:
+                d = requests.get(f"https://site.api.espn.com/apis/site/v2/sports/{base}/scoreboard?dates={day}&limit=500" + (f"&{grp}" if grp else ""),
+                                 timeout=30).json()
+            except Exception:
+                continue
+            for ev in d.get("events", []):
+                try:
+                    cs = ev["competitions"][0]["competitors"]
+                    hm = next(c["team"] for c in cs if c["homeAway"] == "home")
+                    aw = next(c["team"] for c in cs if c["homeAway"] == "away")
+                    ko = _dt.fromisoformat(ev["date"].replace("Z", "+00:00")).timestamp()
+                    nm = lambda t: [x for x in (t.get("displayName"), t.get("shortDisplayName"), t.get("name"), t.get("location")) if x]
+                    games.append({"id": f"{sp}:{ev['id']}", "sport": sp, "ko": ko, "iso": ev["date"], "home": hm, "away": aw,
+                                  "hn": nm(hm), "an": nm(aw), "hid": f"{sp}:{hm['id']}", "aid": f"{sp}:{aw['id']}"})
+                except Exception:
+                    continue
+    games = list({g["id"]: g for g in games}.values())
+    ny = ZoneInfo("America/New_York")
+    def eastern(ts):
+        return _dt.fromtimestamp(ts, ny).date()
+    wd = ["SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"]
+    def on_day(post, g):
+        day, text = eastern(g["ko"]), post["text"].upper()
+        m = re.search(r"\b(\d{1,2})\.(\d{1,2})\.(\d{2})\b", text)
+        if m:
+            try:
+                return day == date(2000 + int(m.group(3)), int(m.group(1)), int(m.group(2)))
+            except Exception:
+                return False
+        named = 1 if re.search(r"\bMNF\b", text) else 0 if re.search(r"\bSNF\b", text) else 4 if re.search(r"\bTNF\b", text) else \
+            next((i for i, w in enumerate(wd) if re.search(rf"\b{w}\b", text)), -1)
+        if named >= 0:
+            return (day.weekday() + 1) % 7 == named and post["date"] - timedelta(days=1) <= day <= post["date"] + timedelta(days=4)
+        return post["date"] - timedelta(days=1) <= day <= post["date"] + timedelta(days=3 if g["sport"] == "NFL" else 0)
+    rosters = {}
+    def roster(tid):
+        if tid in rosters:
+            return rosters[tid]
+        sp, _, i = tid.partition(":")
+        out = []
+        try:
+            d = requests.get(f"https://site.api.espn.com/apis/site/v2/sports/{_TC_ESPN[sp].split('&')[0]}/teams/{i}/roster", timeout=30).json()
+            for a in d.get("athletes", []):
+                for x in (a.get("items") or [a]):
+                    if x.get("displayName"):
+                        out.append(x["displayName"])
+        except Exception:
+            pass
+        rosters[tid] = out
+        return out
+    records, props, seen = [], [], set()
+    for post in posts:
+        hs = _tc_header_sport(post["text"])
+        for ln in post["text"].split("\n"):
+            lg = _tc_parse_line(ln)
+            if not lg:
+                continue
+            sp = lg["tag"] or hs
+            open_g = sorted([g for g in games if g["ko"] > now and g["ko"] < now + 48 * 3600 and (not sp or g["sport"] == sp) and on_day(post, g)], key=lambda g: g["ko"])
+            expert = f"Threads · @{post['handle']}"
+            try:
+                if lg["type"] == "total":
+                    ms = [g for g in open_g if any(_tc_team_is(t, lg["teams"][0]) for t in (g["hn"], g["an"])) and any(_tc_team_is(t, lg["teams"][1]) for t in (g["hn"], g["an"]))]
+                    if len({g["sport"] for g in ms}) != 1:
+                        continue
+                    g = ms[0]
+                    k = (g["id"], "T", lg["side"], lg["line"], expert)
+                    if k not in seen:
+                        seen.add(k)
+                        records.append({"source": "threads_cappers", "sport": g["sport"], "matchup": f"{g['away']['displayName']} @ {g['home']['displayName']}",
+                                        "home": g["home"]["displayName"], "away": g["away"]["displayName"], "market": "TOTAL",
+                                        "pick": f"{lg['side']} {lg['line']:g}", "line": lg["line"], "expert": expert, "implied_prob": None})
+                elif lg["type"] == "prop":
+                    cands = []
+                    for g in open_g:
+                        if g["sport"] not in lg["sports"]:
+                            continue
+                        for tid in (g["hid"], g["aid"]):
+                            for nm_ in roster(tid):
+                                a, b = _tc_norm(nm_), _tc_norm(lg["player"])
+                                if a == b or (" " not in lg["player"].strip() and a.split(" ")[-1] == b):
+                                    cands.append((nm_, g))
+                    if len({n for n, _g in cands}) != 1:
+                        continue
+                    nm_, g = cands[0]
+                    k = (nm_, lg["market"], lg["line"], lg["side"], expert)
+                    if k not in seen:
+                        seen.add(k)
+                        props.append({"source": "threads_cappers", "sport": g["sport"], "player": nm_, "prop_type": lg["market"], "line": lg["line"],
+                                      "side": lg["side"], "expert": expert, "implied_prob": None})
+                else:
+                    ms = [g for g in open_g if _tc_team_is(g["hn"], lg["team"]) or _tc_team_is(g["an"], lg["team"])]
+                    if not ms or len({g["sport"] for g in ms}) != 1:
+                        continue
+                    g = ms[0]
+                    is_home = _tc_team_is(g["hn"], lg["team"])
+                    hmn, awn = g["home"]["displayName"], g["away"]["displayName"]
+                    k = (g["id"], lg["type"], is_home, lg.get("line"), expert)
+                    if k in seen:
+                        continue
+                    seen.add(k)
+                    records.append({"source": "threads_cappers", "sport": g["sport"], "matchup": f"{awn} @ {hmn}", "home": hmn, "away": awn,
+                                    "market": "MONEYLINE" if lg["type"] == "moneyline" else "SPREAD", "pick": hmn if is_home else awn,
+                                    "line": 0 if lg["type"] == "moneyline" else (lg["line"] if is_home else -lg["line"]),
+                                    "expert": expert, "implied_prob": None})
+            except Exception:
+                continue
+    log(f"  threads_cappers: {len(records)} game + {len(props)} prop picks from {len(posts)} recent posts, {legs_total} parsed lines, {len(games)} games, failed={failed}")
+    return records, props
+
+
 def snapshot_bettingpros_props(today: str) -> list:
     """BettingPros recommended-side props (bet_signals probability) from the combined Gist."""
     combined = gist_read("betcouncil_bettingpros_combined.json") or {}
@@ -1547,10 +1778,12 @@ def main() -> int:
         debug_info["steps"].append(f"propscope: {len(psc_props)} props")
         po_games, po_props = snapshot_potd(today)
         debug_info["steps"].append(f"potd: {len(po_games)} games / {len(po_props)} props")
+        tc_games, tc_props = snapshot_threads_cappers(today)
+        debug_info["steps"].append(f"threads_cappers: {len(tc_games)} games / {len(tc_props)} props")
         rm_games, rm_props = snapshot_rithmm(today)
         debug_info["steps"].append(f"rithmm: {len(rm_games)} games / {len(rm_props)} props")
-        props_records = props_records + rm_props + ps_props + gs_props + bx_props + an_props + psc_props + po_props + ce_props
-        game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + vs_records + ce_records + gs_games + sc_games + so_games + es_games + an_games + po_games + rm_games
+        props_records = props_records + rm_props + ps_props + gs_props + bx_props + an_props + psc_props + po_props + tc_props + ce_props
+        game_records = dimers_records + covers_records + bp_records + sl_records + pw_records + ps_records + vs_records + ce_records + gs_games + sc_games + so_games + es_games + an_games + po_games + tc_games + rm_games
     except Exception as e:
         import traceback
         debug_info["error"] = f"{e}\n{traceback.format_exc()}"
