@@ -1320,7 +1320,7 @@ def snapshot_potd(today: str):
     except Exception:
         log("  potd: playwright missing")
         return [], []
-    holder = {"rows": None, "counts": None}
+    holder = {"rows": None, "counts": None, "seen": []}
     try:
         with sync_playwright() as pw:
             br = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
@@ -1328,6 +1328,8 @@ def snapshot_potd(today: str):
             pg = ctx.new_page()
             def on_resp(res):
                 try:
+                    if "/api/" in res.url:
+                        holder["seen"].append(f"{res.status} {res.url.split('potd.lol')[-1][:70]}")
                     if res.status != 200:
                         return
                     u = res.url
@@ -1348,6 +1350,8 @@ def snapshot_potd(today: str):
                     break
                 pg.wait_for_timeout(300)
             title = pg.title()
+            if holder["counts"] is None:
+                log(f"  potd: api calls seen: {holder['seen'][:12]}")
             br.close()
     except Exception as e:
         log(f"  potd: browser error — {str(e)[:160]}")
